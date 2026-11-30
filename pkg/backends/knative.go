@@ -440,7 +440,7 @@ func (kn *KnativeBackend) createKNServiceDefinition(service *types.Service, name
 	// https://knative.dev/docs/serving/services/private-services/
 	service.Labels[types.KnativeVisibilityLabel] = types.KnativeClusterLocalValue
 
-	podSpec, err := service.ToPodSpec(kn.config)
+	podSpec, err := service.ToKnativePodSpec(kn.config)
 	if err != nil {
 		return nil, err
 	}

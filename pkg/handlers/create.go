@@ -76,6 +76,11 @@ func MakeCreateHandler(cfg *types.Config, back types.ServerlessBackend) gin.Hand
 			c.String(http.StatusBadRequest, fmt.Sprintf("The service specification is not valid: %v", err))
 			return
 		}
+		if service.Synchronous.Mode == types.SynchronousHTTP && cfg.ServerlessBackend != types.KnativeBackend {
+			c.String(http.StatusBadRequest, "synchronous HTTP mode requires the Knative backend")
+			return
+		}
+
 		// Validate the service specification (including KServe configuration if present)
 		if err := validateServiceCreation(&service, cfg); err != nil {
 			c.String(http.StatusBadRequest, fmt.Sprintf("The service specification is not valid: %v", err))

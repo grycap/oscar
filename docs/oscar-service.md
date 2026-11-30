@@ -1,8 +1,8 @@
 # OSCAR Service
 
 OSCAR allows the creation of serverless file-processing services based on
-container images. These services require a user-defined script with the
-commands responsible of the processing. The platform automatically mounts a
+container images. In the default script mode, OSCAR runs the user-defined
+`script` inside the service container for each invocation. The platform mounts a
 volume on the containers with the
 [FaaS Supervisor](https://github.com/grycap/faas-supervisor) component, which
 is in charge of:
@@ -12,6 +12,11 @@ is in charge of:
 - Execute the user-defined script.
 - Upload the content of the output folder accessible via the `TMP_OUTPUT_DIR`
     environment variable.
+
+For a [synchronous HTTP service](invoking-sync.md#native-http-containers),
+Knative starts the container using the image's entrypoint and command. The HTTP
+server handles each request directly. A user script is optional for this mode
+and is executed by the supervisor only for asynchronous jobs.
 
 In addition to the runtime variables managed by the FaaS Supervisor, OSCAR also
 injects service metadata variables in every container, such as

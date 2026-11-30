@@ -218,6 +218,10 @@ func MakeJobHandler(cfg *types.Config, backendQuota types.QuotaBackend, back typ
 				},
 			}
 		}
+		if service.Synchronous.Mode == types.SynchronousHTTP && service.Script == "" {
+			c.String(http.StatusBadRequest, "asynchronous invocation requires a script")
+			return
+		}
 		// Get the event from request body
 		eventBytes, err := io.ReadAll(c.Request.Body)
 		if err != nil {

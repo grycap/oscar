@@ -117,7 +117,7 @@ storage_providers:
 | `image` </br> *string*                                            | Docker image for the service                                                                                                    |
 | `vo` </br> *string*                                               | Virtual Organization (VO) in which the user creating the service is enrolled. (Required for multitenancy)                                                             |
 | `allowed_users` </br> *string array*                    | Array of EGI UIDs to grant specific user permissions on the service. If empty, the service is considered as accessible to all the users with access to the OSCAR cluster. (Enabled since OSCAR version v3.0.0).                                                                                                                                                                |                                                                                                                 |
-| `script` </br> *string*                                           | Local path to the user script to be executed inside the container created out of the service invocation                                                                                                                                                                                        |
+| `script` </br> *string*                                           | Local path to the user script that OSCAR executes inside the service container for each script-based invocation. Optional for HTTP-only services.                                                                                                                                                                                        |
 | `file_stage_in` </br> *bool*                                      | Skip the download of the input files by the [faas-supervisor](https://github.com/grycap/faas-supervisor) (default: false)                                   |
 | `image_pull_secrets` </br> *string array*                         | Array of Kubernetes secrets. Only needed to use private images located on private registries.                                                                                            |
 | `memory` </br> *string*                                           | Memory limit for the service following the [kubernetes format](https://kubernetes.io/docs/concepts/configuration/manage-compute-resources-container/#meaning-of-memory). Optional (default: 256Mi)                                                           |
@@ -149,6 +149,7 @@ storage_providers:
 
 | Field                        | Description                                 |
 |------------------------------| --------------------------------------------|
+| `mode` *string* | `script` (default) runs the user script through the supervisor. `http` uses the image entrypoint as a Knative HTTP server on `$PORT`. Incompatible with `interlink_node_name`, exposed services and model serving. |
 | `min_scale` </br> *integer* | Minimum number of active replicas (pods) for the service. Optional. (default: 0)             |
 | `max_scale` </br> *integer* | Maximum number of active replicas (pods) for the service. Optional. (default: 0 (Unlimited)) |
 

@@ -6,6 +6,18 @@ the execution to a serverless back-end (e.g. [Knative](https://knative.dev)) whi
 
 ![oscar-sync.png](images/oscar-sync.png)
 
+### Native HTTP containers
+
+Set `synchronous.mode: http` to use the image's entrypoint and default command for Knative requests.
+Listen on `0.0.0.0:$PORT` and handle `POST /`. OSCAR authenticates the
+request to `/run/<service>` and proxies the request body and response. Use an HTTP
+client that sends the representation expected by the app. The app owns parsing,
+error responses and any request limits normally supplied by the watchdog.
+Knative's normal scale bounds apply. If the service also needs asynchronous jobs,
+supply a user script for OSCAR to execute inside the container for those jobs. See the [AnyDoc example](https://github.com/grycap/oscar/tree/devel/examples/anydoc-http).
+
+### Script-based services
+
 Synchronous invocations can be made through [OSCAR CLI](oscar-cli.md), using the command
 `oscar-cli service run`:
 
@@ -54,17 +66,16 @@ oscar-cli service run cowsay --text-input '{"message":"Hello World"}'
 
 ### Synchronous Invocations via OSCAR API 
 
-OSCAR services can also be invoked via traditional HTTP clients
-such as [cURL](https://curl.se/) using the path `/run/<SERVICE_NAME>` defined in the [OSCAR API](api.md) . However,
-you must take care to properly format the input to one of the two supported
-formats (JSON or Base64 encode) and include the
-[service access token](#service-access-tokens) in the request.
+For the default script mode, send JSON or Base64 input to
+`/run/<SERVICE_NAME>` and include the [service access token](#service-access-tokens).
+For [native HTTP containers](#native-http-containers), send the body and content
+type the application expects.
 
 An illustration of triggering a service synchronously through cURL can be
 found in the
 [cowsay example](https://github.com/grycap/oscar/tree/master/examples/cowsay#curl).
 
-To send an input file through cURL, you must encode it in base64 or json. To avoid
+To send an input file to the supervisor through cURL, you must encode it in base64 or json. To avoid
 issues with the output in synchronous invocations remember to put the
 `log_level` as `CRITICAL`. Output, which is encoded in base64 or in json, should be
 decoded as well. Save output in the expected format of the use-case.

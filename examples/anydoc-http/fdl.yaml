@@ -1,0 +1,10 @@
+functions:
+  oscar:
+    - local:
+        name: anydoc-http
+        image: localhost:5001/anydoc-http:local
+        cpu: '1'
+        memory: 1Gi
+        synchronous:
+          mode: http
+          min_scale: 0
