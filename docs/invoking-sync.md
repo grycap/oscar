@@ -50,7 +50,7 @@ oscar-cli service run text-to-speech --text-input "Hello everyone"  --output out
 [OSCAR CLI](oscar-cli.md) simplifies the execution of services synchronously via the
 [`oscar-cli service run`](oscar-cli.md#run) command. This command requires the
 input to be passed as text through the `--text-input` flag or directly a file
-to be sent by passing its path through the `--input` flag. Both input types
+to be sent by passing its path through the `--file-input` flag. Both input types
 are automatically encoded in [Base64](https://en.wikipedia.org/wiki/Base64).
 
 It also allows setting the `--output` flag to indicate a path for storing
@@ -66,19 +66,23 @@ oscar-cli service run cowsay --text-input '{"message":"Hello World"}'
 
 ### Synchronous Invocations via OSCAR API 
 
-For the default script mode, send JSON or Base64 input to
-`/run/<SERVICE_NAME>` and include the [service access token](#service-access-tokens).
+Send the request to `/run/<SERVICE_NAME>` and include the [service access token](#service-access-tokens).
 For [native HTTP containers](#native-http-containers), send the body and content
 type the application expects.
+
+For example, the AnyDoc HTTP service accepts PDF bytes and returns Markdown:
+
+```sh
+curl --fail-with-body -H "Authorization: Bearer $SERVICE_TOKEN" \
+  -H 'Content-Type: application/pdf' --data-binary @paper.pdf \
+  "$OSCAR_ENDPOINT/run/anydoc-http" -o paper.md
+```
 
 An illustration of triggering a service synchronously through cURL can be
 found in the
 [cowsay example](https://github.com/grycap/oscar/tree/master/examples/cowsay#curl).
 
-To send an input file to the supervisor through cURL, you must encode it in base64 or json. To avoid
-issues with the output in synchronous invocations remember to put the
-`log_level` as `CRITICAL`. Output, which is encoded in base64 or in json, should be
-decoded as well. Save output in the expected format of the use-case.
+This example sends a Base64-encoded image and decodes the returned image.
 
 ``` sh
 base64 input.png | curl -X POST -H "Authorization: Bearer <TOKEN>" \

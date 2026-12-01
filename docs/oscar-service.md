@@ -28,11 +28,11 @@ variables section](fdl.md#envvarsmap).
 
 ### FaaS Supervisor
 
-[FaaS Supervisor](https://github.com/grycap/faas-supervisor), the component in
-charge of managing the input and output of services, allows JSON or base64
-encoded body in service requests. The body of these requests will be
-automatically decoded into the invocation's input file available from the
-script through the `$INPUT_FILE_PATH` environment variable.
+For script-based invocations, the [FaaS Supervisor](https://github.com/grycap/faas-supervisor)
+makes the input file available to the user script through `$INPUT_FILE_PATH`.
+Clients can send raw file bytes. The supervisor also supports JSON and
+Base64-encoded inputs. For native HTTP services, the application defines the
+request format.
 
 The output of synchronous invocations will depend on the application itself:
 
