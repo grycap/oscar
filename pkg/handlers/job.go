@@ -284,7 +284,7 @@ func MakeJobHandler(cfg *types.Config, backendQuota types.QuotaBackend, back typ
 			if service.Labels == nil {
 				service.Labels = make(map[string]string)
 			}
-			service.Labels[types.JobFileNameLabel] = fileName
+			service.Labels[types.JobFileNameHashLabel] = fileName
 		}
 
 		if minIOSecretKey == "" {

@@ -165,7 +165,7 @@ func TestMakeJobHandler(t *testing.T) {
 	}
 	hash := sha256.Sum224([]byte("image.jpg"))
 	wantFileNameLabel := hex.EncodeToString(hash[:])
-	if got := job.Labels[types.JobFileNameLabel]; got != wantFileNameLabel {
+	if got := job.Labels[types.JobFileNameHashLabel]; got != wantFileNameLabel {
 		t.Fatalf("expected file name label %q, got %q", wantFileNameLabel, got)
 	}
 }

@@ -84,7 +84,7 @@ func MakeJobsInfoHandler(back types.ServerlessBackend, kubeClientset kubernetes.
 			labelSelector = fmt.Sprintf("%s=%s,%s=%s", types.ServiceLabel, serviceName, types.JobOwnerExecutionAnnotation, uidParsed)
 		}
 		if fileHash := c.Query("file"); fileHash != "" {
-			labelSelector = fmt.Sprintf("%s,%s=%s", labelSelector, types.JobFileNameLabel, fileHash)
+			labelSelector = fmt.Sprintf("%s,%s=%s", labelSelector, types.JobFileNameHashLabel, fileHash)
 		}
 		listOpts := metav1.ListOptions{
 			LabelSelector: labelSelector,
@@ -103,7 +103,7 @@ func MakeJobsInfoHandler(back types.ServerlessBackend, kubeClientset kubernetes.
 					kubeClientset,
 					serviceNamespace,
 					job.Name,
-					job.Labels[types.JobFileNameLabel],
+					job.Labels[types.JobFileNameHashLabel],
 					listOpts,
 					c,
 					channelPod,
@@ -299,7 +299,7 @@ func MakeGetLogsHandler(back types.ServerlessBackend, kubeClientset kubernetes.I
 		// Get job's pod (assuming there's only one pod per job)
 		labelSelector := fmt.Sprintf("%s=%s,job-name=%s", types.ServiceLabel, serviceName, jobName)
 		if fileHash := c.Query("file"); fileHash != "" {
-			labelSelector = fmt.Sprintf("%s,%s=%s", labelSelector, types.JobFileNameLabel, fileHash)
+			labelSelector = fmt.Sprintf("%s,%s=%s", labelSelector, types.JobFileNameHashLabel, fileHash)
 		}
 		listOpts := metav1.ListOptions{
 			LabelSelector: labelSelector,
