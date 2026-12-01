@@ -1077,3 +1077,26 @@ func TestServiceHideSensitiveInfoIfNotOwner(t *testing.T) {
 		})
 	}
 }
+
+func TestNativeHTTPPodSpec(t *testing.T) {
+	service := testService
+	service.Synchronous.Mode = SynchronousHTTP
+	revision, err := service.ToKnativePodSpec(&testConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := revision.Containers[0]
+	if len(app.Command) != 0 || len(app.Args) != 0 || len(revision.Volumes) != 0 {
+		t.Fatal("HTTP revision must use the image command without supervisor volumes")
+	}
+	if _, ok := envVarsToMap(app.Env)[WatchdogProcess]; ok {
+		t.Fatal("HTTP revision should not configure a watchdog process")
+	}
+	job, err := service.ToPodSpec(&testConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(job.Containers[0].Command) == 0 || envVarsToMap(job.Containers[0].Env)[WatchdogProcess] == "" {
+		t.Fatal("asynchronous jobs must still use the supervisor")
+	}
+}

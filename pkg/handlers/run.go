@@ -144,8 +144,15 @@ func MakeRunHandler(cfg *types.Config, back types.SyncBackend) gin.HandlerFunc {
 		}
 		auth.SetMetricsServiceContext(c, service.Name, serviceNamespace)
 
+		director := back.GetProxyDirector(service.Name, serviceNamespace)
 		proxy := &httputil.ReverseProxy{
-			Director: back.GetProxyDirector(service.Name, serviceNamespace),
+			Director: func(req *http.Request) {
+				director(req)
+				if service.Synchronous.Mode == types.SynchronousHTTP {
+					req.Header.Del("Authorization")
+					req.Header.Del("Cookie")
+				}
+			},
 		}
 		proxy.ServeHTTP(c.Writer, c.Request) // #nosec
 	}
