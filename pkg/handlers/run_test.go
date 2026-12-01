@@ -312,7 +312,9 @@ func TestRunProxyModes(t *testing.T) {
 				}
 				w.Header().Set("Content-Type", "text/markdown")
 				w.WriteHeader(http.StatusAccepted)
-				fmt.Fprint(w, "# Result")
+				if _, err := fmt.Fprint(w, "# Result"); err != nil {
+					t.Errorf("writing backend response: %v", err)
+				}
 			}))
 			defer backend.Close()
 			back := backends.MakeFakeSyncBackend()
