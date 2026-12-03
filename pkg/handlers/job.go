@@ -18,7 +18,10 @@ package handlers
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
 	"crypto/tls"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -84,6 +87,7 @@ const (
 // @Param serviceName path string true "Service name"
 // @Param payload body string false "Event payload"
 // @Success 201 {string} string "Created"
+// @Success 204 {string} string "No Content"
 // @Failure 401 {string} string "Unauthorized"
 // @Failure 404 {string} string "Not Found"
 // @Failure 500 {string} string "Internal Server Error"
@@ -115,12 +119,19 @@ func MakeJobHandler(cfg *types.Config, backendQuota types.QuotaBackend, back typ
 
 		// Check if reqToken is the service token
 		var uidFromToken string
+		isStorageWebhook := false
 		var minIOSecretKey string
 		rawToken := strings.TrimSpace(splitToken[1])
 		if len(rawToken) == tokenLength {
 			for _, serviceIter := range serviceList {
-				if rawToken == serviceIter.Token {
+				if hmac.Equal([]byte(rawToken), []byte(serviceIter.Token)) {
 					service = serviceIter
+					break
+				}
+				if cfg.MinIOProvider != nil && cfg.MinIOProvider.SecretKey != "" && hmac.Equal([]byte(rawToken), []byte(webhookToken(serviceIter.Name, serviceIter.Token, cfg.MinIOProvider.SecretKey))) {
+					service = serviceIter
+					isStorageWebhook = true
+					break
 				}
 			}
 			if service == nil {
@@ -148,11 +159,15 @@ func MakeJobHandler(cfg *types.Config, backendQuota types.QuotaBackend, back typ
 			}
 
 			ui, err := oidcManager.GetUserInfo(rawToken)
-			uidFromToken = ui.Subject
 			if err != nil {
-				c.String(http.StatusInternalServerError, err.Error())
+				c.String(http.StatusBadGateway, "unable to retrieve OIDC user info")
 				return
 			}
+			if ui == nil {
+				c.String(http.StatusBadGateway, "OIDC provider returned no user info")
+				return
+			}
+			uidFromToken = ui.Subject
 			uid := auth.FormatUID(uidFromToken)
 			c.Set("uidOrigin", uid)
 			c.Next()
@@ -176,7 +191,7 @@ func MakeJobHandler(cfg *types.Config, backendQuota types.QuotaBackend, back typ
 				uid = uid[:62]
 			}
 			service.Labels[types.JobOwnerExecutionAnnotation] = uid
-			if !oidcManager.IsAuthorised(rawToken) {
+			if !oidcManager.IsAuthorisedWithUserInfo(rawToken, ui) {
 				c.Status(http.StatusUnauthorized)
 				return
 			}
@@ -203,6 +218,10 @@ func MakeJobHandler(cfg *types.Config, backendQuota types.QuotaBackend, back typ
 				},
 			}
 		}
+		if service.Synchronous.Mode == types.SynchronousHTTP && service.Script == "" {
+			c.String(http.StatusBadRequest, "asynchronous invocation requires a script")
+			return
+		}
 		// Get the event from request body
 		eventBytes, err := io.ReadAll(c.Request.Body)
 		if err != nil {
@@ -211,6 +230,18 @@ func MakeJobHandler(cfg *types.Config, backendQuota types.QuotaBackend, back typ
 		}
 		if strings.EqualFold(strings.TrimSpace(cfg.ObjectStorageType), types.ObjectStorageRustFS) {
 			eventBytes = rewriteRustFSEventSource(eventBytes)
+		}
+		if isStorageWebhook {
+			matches, filterErr := storageEventMatchesInputFilters(eventBytes, service.Input)
+			if filterErr != nil {
+				c.String(http.StatusBadRequest, "invalid storage event: "+filterErr.Error())
+				return
+			}
+			if !matches {
+				// Acknowledge filtered notifications so the storage provider does not retry them.
+				c.Status(http.StatusNoContent)
+				return
+			}
 		}
 
 		c.Set("eventBytes", eventBytes)
@@ -228,6 +259,18 @@ func MakeJobHandler(cfg *types.Config, backendQuota types.QuotaBackend, back typ
 				c.Set("uidOrigin", "nil")
 			}
 		} else {
+			// The body cannot choose credentials for a service-token or OIDC
+			// invocation. Only the separate webhook credential attests its principal.
+			if !isStorageWebhook {
+				caller := uidFromToken
+				if caller == "" {
+					caller = service.Owner
+				}
+				if requestUserUID != caller {
+					c.Status(http.StatusForbidden)
+					return
+				}
+			}
 			if service.Labels == nil {
 				service.Labels = make(map[string]string)
 			}
@@ -244,6 +287,7 @@ func MakeJobHandler(cfg *types.Config, backendQuota types.QuotaBackend, back typ
 		if minIOSecretKey == "" {
 			minIOSecretKey = service.Owner
 		}
+		auth.SetMetricsServiceContext(c, service.Name, serviceNamespace)
 
 		if minIOSecretKey == service.Owner {
 			minIOSecretKey = "minio"
@@ -367,7 +411,6 @@ func MakeJobHandler(cfg *types.Config, backendQuota types.QuotaBackend, back typ
 			localQuota := true
 			if e != nil {
 				fmt.Println(e)
-				localQuota = true
 			} else {
 				//Check for quota availability at the local cluster
 				localQuota = isQuota(quota, service)
@@ -391,10 +434,8 @@ func MakeJobHandler(cfg *types.Config, backendQuota types.QuotaBackend, back typ
 
 		// Create job definition
 		ttl := int32(cfg.TTLJob) // #nosec
-		suspend := false
-		if service.Owner != types.DefaultOwner && cfg.KueueEnable {
-			suspend = true
-		}
+		suspend := service.Owner != types.DefaultOwner && cfg.KueueEnable
+
 		job := &batchv1.Job{
 			ObjectMeta: metav1.ObjectMeta{
 				// UUID used as a name for jobs
@@ -447,6 +488,67 @@ func MakeJobHandler(cfg *types.Config, backendQuota types.QuotaBackend, back typ
 	}
 }
 
+// storageEventMatchesInputFilters applies service input key filters to S3 events.
+// Prefixes are ORed against the object's basename; suffixes are ORed against the full key.
+// The two groups are ANDed. Empty groups impose no restriction; input configs are alternatives.
+func storageEventMatchesInputFilters(eventBytes []byte, inputs []types.StorageIOConfig) (bool, error) {
+	if len(inputs) == 0 {
+		return true, nil
+	}
+	var event struct {
+		Records []struct {
+			EventSource string `json:"eventSource"`
+			S3          struct {
+				Object struct {
+					Key string `json:"key"`
+				} `json:"object"`
+			} `json:"s3"`
+		} `json:"Records"`
+	}
+	if err := json.Unmarshal(eventBytes, &event); err != nil {
+		return false, err
+	}
+	for _, record := range event.Records {
+		if !strings.EqualFold(strings.TrimSpace(record.EventSource), "minio:s3") {
+			continue
+		}
+		key, err := url.QueryUnescape(record.S3.Object.Key)
+		if err != nil {
+			return false, fmt.Errorf("decode object key: %w", err)
+		}
+		baseName := path.Base(key)
+		for _, input := range inputs {
+			prefixMatch := len(input.Prefix) == 0
+			for _, prefix := range input.Prefix {
+				if strings.HasPrefix(baseName, prefix) {
+					prefixMatch = true
+					break
+				}
+			}
+			suffixMatch := len(input.Suffix) == 0
+			for _, suffix := range input.Suffix {
+				if strings.HasSuffix(key, suffix) {
+					suffixMatch = true
+					break
+				}
+			}
+			if prefixMatch && suffixMatch {
+				return true, nil
+			}
+		}
+	}
+	// Non-S3 payloads retain the existing invocation behavior.
+	if len(event.Records) == 0 {
+		return true, nil
+	}
+	for _, record := range event.Records {
+		if !strings.EqualFold(strings.TrimSpace(record.EventSource), "minio:s3") {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // Function to rewrite the eventSource field in MinIO events generated by RustFS
 // to be compatible with faas-supervisor expectations. RustFS uses "rustfs:s3"
 // as the event source, while faas-supervisor expects "minio:s3". This function
@@ -486,6 +588,14 @@ func rewriteRustFSEventSource(eventBytes []byte) []byte {
 
 type configForUser struct {
 	MinIOProvider *types.MinIOProvider `json:"minio_provider"`
+}
+
+// webhookToken is scoped to one service and never exposed with the service FDL.
+// The object-storage administrator configures it as the notification auth_token.
+func webhookToken(name, serviceToken, serverSecret string) string {
+	mac := hmac.New(sha256.New, []byte(serverSecret))
+	mac.Write([]byte("oscar-storage-webhook-v1\x00" + name + "\x00" + serviceToken))
+	return hex.EncodeToString(mac.Sum(nil))
 }
 
 func decodeEventBytes(eventBytes []byte) (string, string, error) {
@@ -691,7 +801,7 @@ func fetchMinIOProvider(originEndpoint string, authHeader string, sslVerify bool
 	if err != nil {
 		return nil, err
 	}
-	defer res.Body.Close()
+	defer func() { _ = res.Body.Close() }()
 	if res.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("origin /system/config returned status %d", res.StatusCode)
 	}

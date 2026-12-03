@@ -18,9 +18,7 @@ package buckets
 
 import (
 	"fmt"
-	"log"
 	"net/http"
-	"os"
 	"strconv"
 	"strings"
 
@@ -30,8 +28,6 @@ import (
 	"github.com/grycap/oscar/v4/pkg/utils"
 	"github.com/grycap/oscar/v4/pkg/utils/auth"
 )
-
-var updateLogger = log.New(os.Stdout, "[UPDATE-HANDLER] ", log.Flags())
 
 // MakeUpdateHandler godoc
 // @Summary Update bucket
@@ -61,7 +57,8 @@ func MakeUpdateHandler(cfg *types.Config) gin.HandlerFunc {
 		}
 
 		authHeader := c.GetHeader("Authorization")
-		if len(strings.Split(authHeader, "Bearer")) == 1 {
+		isAdmin := len(strings.Split(authHeader, "Bearer")) == 1
+		if isAdmin {
 			uid = cfg.Name
 		} else {
 			uid, err = auth.GetUIDFromContext(c)
@@ -93,12 +90,16 @@ func MakeUpdateHandler(cfg *types.Config) gin.HandlerFunc {
 			return
 		}
 
-		bucket.Owner = uid
+		if !isAdmin && metadata["owner"] != uid {
+			c.String(http.StatusForbidden, fmt.Sprintf("User '%s' is not authorised", uid))
+			return
+		}
+
+		bucket.Owner = metadata["owner"]
+		if bucket.Owner == "" { // Administrators may update legacy untagged buckets.
+			bucket.Owner = uid
+		}
 		if utils.IsRustFSConfig(cfg) {
-			if uid != cfg.Username && metadata["owner"] != uid {
-				c.String(http.StatusForbidden, fmt.Sprintf("User '%s' is not authorised", uid))
-				return
-			}
 			ownerName := metadata["owner_name"]
 			if ownerName == "" {
 				ownerName = uid
@@ -113,19 +114,17 @@ func MakeUpdateHandler(cfg *types.Config) gin.HandlerFunc {
 				c.String(http.StatusInternalServerError, fmt.Sprintln("error updating bucket tags:", err))
 				return
 			}
-			c.Status(http.StatusNoContent)
-			return
 		}
 
 		var oldVis string
 		if oldVis = objectStorageIAM.GetClient(c.Request.Context()).GetCurrentResourceVisibility(bucket); oldVis != "" {
-			if oldVis == types.PUBLIC || objectStorageIAM.GetClient(c.Request.Context()).ResourceInPolicy(uid, bucket.BucketName) {
+			if oldVis == types.PUBLIC || objectStorageIAM.GetClient(c.Request.Context()).ResourceInPolicy(bucket.Owner, bucket.BucketName) {
 				if oldVis != bucket.Visibility {
 					// Remove old policies
 					err := objectStorageIAM.GetClient(c.Request.Context()).UnsetPolicies(types.MinIOBucket{
 						BucketName: bucket.BucketName,
 						Visibility: oldVis,
-						Owner:      uid,
+						Owner:      bucket.Owner,
 					})
 					if err != nil {
 						c.String(http.StatusInternalServerError, fmt.Sprintln("error updating bucket:", err))

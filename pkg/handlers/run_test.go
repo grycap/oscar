@@ -3,6 +3,7 @@ package handlers
 import (
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -65,7 +66,7 @@ func TestMakeRunHandler(t *testing.T) {
 			if s.returnError {
 				switch s.errType {
 				case "404":
-					back.AddError("ListServicesByName", k8serr.NewGone("Not Found"))
+					back.AddError("ListServicesByName", k8serr.NewGone("Not Found")) //nolint:staticcheck // handlers rely on IsGone, which matches StatusReasonGone
 				case "500":
 					err := errors.New("Not found")
 					back.AddError("ListServicesByName", k8serr.NewInternalError(err))
@@ -114,10 +115,10 @@ func TestMakeRunHandlerOIDCPath(t *testing.T) {
 		}
 		if hreq.URL.Path == "/minio/admin/v3/info" {
 			rw.WriteHeader(http.StatusOK)
-			rw.Write([]byte(`{"Mode": "local", "Region": "us-east-1"}`))
+			_, _ = rw.Write([]byte(`{"Mode": "local", "Region": "us-east-1"}`))
 		} else {
 			rw.WriteHeader(http.StatusOK)
-			rw.Write([]byte(`{"status": "success"}`))
+			_, _ = rw.Write([]byte(`{"status": "success"}`))
 		}
 	}))
 	rawToken := "11e387cf727630d899925d57fceb4578f478c44be6cde0ae3fe886d8be513acf"
@@ -180,10 +181,10 @@ func TestMakeRunHandlerUnauthorized(t *testing.T) {
 		}
 		if hreq.URL.Path == "/minio/admin/v3/info" {
 			rw.WriteHeader(http.StatusOK)
-			rw.Write([]byte(`{"Mode": "local", "Region": "us-east-1"}`))
+			_, _ = rw.Write([]byte(`{"Mode": "local", "Region": "us-east-1"}`))
 		} else {
 			rw.WriteHeader(http.StatusOK)
-			rw.Write([]byte(`{"status": "success"}`))
+			_, _ = rw.Write([]byte(`{"status": "success"}`))
 		}
 	}))
 	svc := &types.Service{
@@ -230,10 +231,10 @@ func TestMakeRunHandlerWithServiceToken(t *testing.T) {
 		}
 		if hreq.URL.Path == "/minio/admin/v3/info" {
 			rw.WriteHeader(http.StatusOK)
-			rw.Write([]byte(`{"Mode": "local", "Region": "us-east-1"}`))
+			_, _ = rw.Write([]byte(`{"Mode": "local", "Region": "us-east-1"}`))
 		} else {
 			rw.WriteHeader(http.StatusOK)
-			rw.Write([]byte(`{"status": "success"}`))
+			_, _ = rw.Write([]byte(`{"status": "success"}`))
 		}
 	}))
 	svc := &types.Service{
@@ -290,4 +291,48 @@ type closeNotifierRecorder struct {
 func (c *closeNotifierRecorder) CloseNotify() <-chan bool {
 	ch := make(chan bool, 1)
 	return ch
+}
+
+func TestRunProxyModes(t *testing.T) {
+	const payload = "%PDF\x00\xff"
+	token := strings.Repeat("a", 64)
+	for _, mode := range []string{"http", "script", ""} {
+		t.Run("mode="+mode, func(t *testing.T) {
+			backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, err := io.ReadAll(r.Body)
+				if err != nil || string(body) != payload || r.Header.Get("Content-Type") != "application/pdf" {
+					t.Error("proxy changed request payload or content type")
+				}
+				auth, cookie := "Bearer "+token, "session=test"
+				if mode == "http" {
+					auth, cookie = "", ""
+				}
+				if r.Header.Get("Authorization") != auth || r.Header.Get("Cookie") != cookie {
+					t.Error("unexpected forwarded credentials")
+				}
+				w.Header().Set("Content-Type", "text/markdown")
+				w.WriteHeader(http.StatusAccepted)
+				if _, err := fmt.Fprint(w, "# Result"); err != nil {
+					t.Errorf("writing backend response: %v", err)
+				}
+			}))
+			defer backend.Close()
+			back := backends.MakeFakeSyncBackend()
+			svc := &types.Service{Name: "anydoc", Token: token}
+			svc.Synchronous.Mode = mode
+			back.Services = []*types.Service{svc}
+			back.ProxyDirector = func(r *http.Request) { r.URL.Scheme = "http"; r.URL.Host = strings.TrimPrefix(backend.URL, "http://") }
+			router := gin.New()
+			router.POST("/run/:serviceName", MakeRunHandler(&testConfigValidRun, back))
+			req := httptest.NewRequestWithContext(t.Context(), "POST", "/run/anydoc", strings.NewReader(payload))
+			req.Header.Set("Authorization", "Bearer "+token)
+			req.Header.Set("Cookie", "session=test")
+			req.Header.Set("Content-Type", "application/pdf")
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, req)
+			if w.Code != http.StatusAccepted || w.Header().Get("Content-Type") != "text/markdown" || w.Body.String() != "# Result" {
+				t.Fatal("proxy changed backend response", w.Code, w.Body.String())
+			}
+		})
+	}
 }

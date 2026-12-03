@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -52,7 +53,7 @@ func TestMakeUpdateBucketHandler_ServiceBucketForbidden(t *testing.T) {
 			return
 		} else if hreq.URL.Path == "/alice-bucket/" && hreq.Method == http.MethodGet {
 			rw.WriteHeader(http.StatusForbidden)
-			rw.Write([]byte(`{"Code":"AccessDenied","Message":"Access Denied"}`))
+			_, _ = rw.Write([]byte(`{"Code":"AccessDenied","Message":"Access Denied"}`))
 			return
 		} else {
 			rw.WriteHeader(http.StatusOK)
@@ -102,13 +103,14 @@ func TestMakeUpdateBucketHandler_VisibilityChange(t *testing.T) {
 								<Tag>
 									<Key>service</Key>
 									<Value>false</Value>
-								</Tag>
-							</TagSet>
+					</Tag>
+					<Tag><Key>owner</Key><Value>alice</Value></Tag>
+				</TagSet>
 							</Tagging>`))
 			return
 		} else if hreq.URL.Path == "/alice-bucket/" && hreq.Method == http.MethodGet {
 			rw.WriteHeader(http.StatusForbidden)
-			rw.Write([]byte(`{"Code":"AccessDenied","Message":"Access Denied"}`))
+			_, _ = rw.Write([]byte(`{"Code":"AccessDenied","Message":"Access Denied"}`))
 			return
 		} else {
 			rw.WriteHeader(http.StatusOK)
@@ -169,13 +171,14 @@ func TestMakeUpdateBucketHandler_RestrictedUpdateMembers(t *testing.T) {
 								<Tag>
 									<Key>service</Key>
 									<Value>false</Value>
-								</Tag>
-							</TagSet>
+					</Tag>
+					<Tag><Key>owner</Key><Value>alice</Value></Tag>
+				</TagSet>
 							</Tagging>`))
 			return
 		} else if hreq.URL.Path == "/alice-bucket/" && hreq.Method == http.MethodGet {
 			rw.WriteHeader(http.StatusForbidden)
-			rw.Write([]byte(`{"Code":"AccessDenied","Message":"Access Denied"}`))
+			_, _ = rw.Write([]byte(`{"Code":"AccessDenied","Message":"Access Denied"}`))
 			return
 		} else if hreq.URL.Path == "/" && hreq.Method == http.MethodGet {
 			rw.WriteHeader(http.StatusOK)
@@ -183,11 +186,11 @@ func TestMakeUpdateBucketHandler_RestrictedUpdateMembers(t *testing.T) {
 			return
 		} else if strings.HasPrefix(hreq.URL.Path, "/minio/admin/v3/info-canned-policy") && hreq.Method == http.MethodGet {
 			rw.WriteHeader(http.StatusOK)
-			rw.Write([]byte(`{"PolicyName": "testpolicy", "Policy": {"Version": "version","Statement": [{"Resource": ["arn:aws:s3:::alice-bucket/*"]}]}}`))
+			_, _ = rw.Write([]byte(`{"PolicyName": "testpolicy", "Policy": {"Version": "version","Statement": [{"Resource": ["arn:aws:s3:::alice-bucket/*"]}]}}`))
 			return
 		} else if hreq.URL.Path == "/minio/admin/v3/update-group-members" && hreq.Method == http.MethodPut {
 			rw.WriteHeader(http.StatusOK)
-			rw.Write([]byte(`{"Members": {"a"}, "Status":"a","Policy":"a"}`))
+			_, _ = rw.Write([]byte(`{"Members": {"a"}, "Status":"a","Policy":"a"}`))
 			return
 		} else {
 			rw.WriteHeader(http.StatusOK)
@@ -220,6 +223,78 @@ func TestMakeUpdateBucketHandler_RestrictedUpdateMembers(t *testing.T) {
 
 	if res.Code != http.StatusNoContent {
 		t.Fatalf("expected status %d, got %d", http.StatusNoContent, res.Code)
+	}
+}
+
+func TestMakeUpdateBucketHandler_RequiresOwnerForPolicyChanges(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, tc := range []struct {
+		name, visibility, uid, authHeader string
+		wantStatus                        int
+	}{
+		{"public non-owner", "public", "bob", "Bearer token", http.StatusForbidden},
+		{"restricted member", "restricted", "bob", "Bearer token", http.StatusForbidden},
+		{"untagged non-owner", "public", "bob", "Bearer token", http.StatusForbidden},
+		{"public owner", "public", "alice", "Bearer token", http.StatusNoContent},
+		{"restricted owner", "restricted", "alice", "Bearer token", http.StatusNoContent},
+		{"basic admin", "public", "oscar", "Basic token", http.StatusNoContent},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var writes atomic.Int32
+			var adminPolicyChanged atomic.Bool
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet {
+					writes.Add(1)
+					if strings.Contains(r.URL.Path, "canned-policy") && r.URL.Query().Get("name") == "oscar" {
+						adminPolicyChanged.Store(true)
+					}
+				}
+				if strings.Contains(r.URL.RawQuery, "location") {
+					_, _ = w.Write([]byte(`<LocationConstraint xmlns="http://s3.amazonaws.com/doc/2006-03-01/"></LocationConstraint>`))
+					return
+				}
+				if strings.Contains(r.URL.RawQuery, "tagging") && r.Method == http.MethodGet {
+					ownerTag := "<Tag><Key>owner</Key><Value>alice</Value></Tag>"
+					if tc.name == "untagged non-owner" {
+						ownerTag = ""
+					}
+					_, _ = w.Write([]byte(`<Tagging xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><TagSet>` + ownerTag + `<Tag><Key>service</Key><Value>false</Value></Tag></TagSet></Tagging>`))
+					return
+				}
+				if strings.HasPrefix(r.URL.Path, "/minio/admin/v3/info-canned-policy") {
+					_, _ = w.Write([]byte(`{"PolicyName":"test","Policy":{"Version":"2012-10-17","Statement":[{"Resource":["arn:aws:s3:::alice-bucket/*"]}]}}`))
+					return
+				}
+				_, _ = w.Write([]byte(`{"status":"success"}`))
+			}))
+			defer server.Close()
+			cfg := &types.Config{Name: "oscar", MinIOProvider: &types.MinIOProvider{
+				Endpoint: server.URL, Region: "us-east-1", AccessKey: "ak", SecretKey: "sk",
+			}}
+			router := gin.New()
+			router.Use(func(c *gin.Context) {
+				c.Set("uidOrigin", tc.uid)
+				c.Set("multitenancyConfig", auth.NewMultitenancyConfig(k8sfake.NewSimpleClientset(), tc.uid))
+				c.Next()
+			})
+			router.PUT("/system/buckets", MakeUpdateHandler(cfg))
+			req := httptest.NewRequest(http.MethodPut, "/system/buckets", strings.NewReader(`{"bucket_name":"alice-bucket","visibility":"`+tc.visibility+`","allowed_users":["bob"]}`))
+			req.Header.Set("Authorization", tc.authHeader)
+			res := httptest.NewRecorder()
+			router.ServeHTTP(res, req)
+			if res.Code != tc.wantStatus {
+				t.Fatalf("expected %d, got %d: %s", tc.wantStatus, res.Code, res.Body.String())
+			}
+			if tc.wantStatus == http.StatusForbidden && writes.Load() != 0 {
+				t.Fatalf("unauthorized request made %d storage writes", writes.Load())
+			}
+			if tc.wantStatus == http.StatusNoContent && writes.Load() == 0 {
+				t.Fatal("authorized request did not update storage")
+			}
+			if tc.name == "basic admin" && adminPolicyChanged.Load() {
+				t.Fatal("admin update changed the admin's policy instead of the tagged owner's")
+			}
+		})
 	}
 }
 

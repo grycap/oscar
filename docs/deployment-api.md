@@ -10,7 +10,7 @@ Two simple alternatives will be given on how to interact with the API to deploy 
 
 [cURL](https://curl.se/), a command-line interface based HTTP client.
 
-To deploy a service, you must have the [FDL](fdl.md) file that defines the service and the script that will be executed on it.
+Deploy a service using its [FDL](fdl.md) definition. For script-based execution, embed the user script that OSCAR will execute inside the service container. For a [native HTTP service](invoking-sync.md#native-http-containers), the image starts its own server and the synchronous invocation requires no script.
 
 First, you need the credentials to access the cluster. This can be via an [OIDC Token](integration-egi.md) or basic authentication.
 

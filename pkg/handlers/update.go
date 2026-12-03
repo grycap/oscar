@@ -20,7 +20,6 @@ import (
 	"fmt"
 	"log"
 	"net/http"
-	"os"
 	"slices"
 	"strings"
 
@@ -31,9 +30,6 @@ import (
 	"github.com/grycap/oscar/v4/pkg/utils/auth"
 	"k8s.io/apimachinery/pkg/api/errors"
 )
-
-// Custom logger
-var updateLogger = log.New(os.Stdout, "[UPDATE-HANDLER] ", log.Flags())
 
 // MakeUpdateHandler godoc
 // @Summary Update service
@@ -61,12 +57,13 @@ func MakeUpdateHandler(cfg *types.Config, back types.ServerlessBackend) gin.Hand
 			c.String(http.StatusBadRequest, fmt.Sprintf("The service specification is not valid: %v", err))
 			return
 		}
-		if err := newService.Validate(); err != nil {
-			c.String(http.StatusBadRequest, fmt.Sprintf("The service specification is not valid: %v", err))
+		if newService.Synchronous.Mode == types.SynchronousHTTP && cfg.ServerlessBackend != types.KnativeBackend {
+			c.String(http.StatusBadRequest, "synchronous HTTP mode requires the Knative backend")
 			return
 		}
-		if newService.IsKserve() && !utils.IsKserveSupported(cfg) {
-			c.String(http.StatusBadRequest, "KServe is not supported in this deployment")
+
+		if err := newService.Validate(); err != nil {
+			c.String(http.StatusBadRequest, fmt.Sprintf("The service specification is not valid: %v", err))
 			return
 		}
 		rawInput := cloneStorageIOConfigs(newService.Input)
@@ -93,7 +90,6 @@ func MakeUpdateHandler(cfg *types.Config, back types.ServerlessBackend) gin.Hand
 		}
 		// Read the current service
 		oldService, err := back.ReadService("", newService.Name)
-
 		if err != nil {
 			// Check if error is caused because the service is not found
 			if errors.IsNotFound(err) || errors.IsGone(err) {
@@ -101,6 +97,11 @@ func MakeUpdateHandler(cfg *types.Config, back types.ServerlessBackend) gin.Hand
 			} else {
 				c.String(http.StatusInternalServerError, fmt.Sprintf("Error updating the service: %v", err))
 			}
+			return
+		}
+
+		if err := validateServiceUpdate(oldService, &newService, cfg); err != nil {
+			c.String(http.StatusBadRequest, fmt.Sprintf("The service specification is not valid: %v", err))
 			return
 		}
 
@@ -119,51 +120,48 @@ func MakeUpdateHandler(cfg *types.Config, back types.ServerlessBackend) gin.Hand
 		}
 		newService.Namespace = serviceNamespace
 
-		// Check if the service is a KServe service and validate the update
-		if oldService.IsKserve() || newService.IsKserve() {
-			if err := utils.CheckKserveUpdate(oldService, &newService); err != nil {
-				c.String(http.StatusBadRequest, fmt.Sprintf("The service specification is not valid: %v", err))
-				return
-			}
-		}
-
 		if !isAdminUser {
 			uid, err = auth.GetUIDFromContext(c)
 
 			if err != nil {
 				c.String(http.StatusInternalServerError, fmt.Sprintln("Couldn't get UID from context"))
+				return
 			}
 
 			if oldService.Owner != uid {
 				c.String(http.StatusForbidden, "User %s doesn't have permision to modify this service", uid)
 				return
 			}
+			if newService.Owner != "" && newService.Owner != uid {
+				c.String(http.StatusForbidden, "service owner cannot be changed")
+				return
+			}
+			// The request body cannot select which user's credentials are copied.
+			newService.Owner = oldService.Owner
+
 			mc, err = auth.GetMultitenancyConfigFromContext(c)
 
 			if err != nil {
 				c.String(http.StatusInternalServerError, fmt.Sprintln("Couldn't get UID from context"))
-			}
-
-			if err := mc.EnsureSecretInNamespace(newService.Owner, serviceNamespace); err != nil {
-				c.String(http.StatusInternalServerError, fmt.Sprintf("error ensuring credentials for user %s: %v", newService.Owner, err))
 				return
 			}
 
-			// Set the owner on the new service definition
-			newService.Owner = oldService.Owner
-
-			// If the service has changed VO check permisions again
+			// If the service has changed VO, verify it before copying credentials
+			// or changing any service resources.
 			if newService.VO != "" && newService.VO != oldService.VO {
-				for _, vo := range cfg.OIDCGroups {
-					if vo == newService.VO {
-						authHeader := c.GetHeader("Authorization")
-						err := checkIdentity(&newService, authHeader)
-						if err != nil {
-							c.String(http.StatusBadRequest, fmt.Sprintln(err))
-						}
-						break
-					}
+				if !slices.Contains(cfg.OIDCGroups, newService.VO) {
+					c.String(http.StatusBadRequest, "service VO is not configured")
+					return
 				}
+				if err := checkIdentity(&newService, authHeader); err != nil {
+					c.String(http.StatusBadRequest, fmt.Sprintln(err))
+					return
+				}
+			}
+
+			if err := mc.EnsureSecretInNamespace(uid, serviceNamespace); err != nil {
+				c.String(http.StatusInternalServerError, fmt.Sprintf("error ensuring credentials for user %s: %v", uid, err))
+				return
 			}
 		}
 
@@ -239,7 +237,7 @@ func MakeUpdateHandler(cfg *types.Config, back types.ServerlessBackend) gin.Hand
 						Visibility:   types.PRIVATE,
 						AllowedUsers: []string{},
 						Owner:        oldService.Owner,
-					}, utils.IsRustFSConfig(cfg))
+					}, false)
 					if err != nil {
 						log.Printf("error while removing MinIO bucket %v", err)
 					}
@@ -248,13 +246,11 @@ func MakeUpdateHandler(cfg *types.Config, back types.ServerlessBackend) gin.Hand
 		}
 
 		// If isolation level was USER delete all private buckets
-		if strings.ToUpper(oldService.IsolationLevel) == types.IsolationLevelUser && strings.ToUpper(newService.IsolationLevel) == types.IsolationLevelUser {
-			// TODO add/remove users buckets
-		}
+		// TODO add/remove users buckets
 
 		// Use create buckets function to create new inputs/outputs if needed
 		var newServiceBuckets []types.MinIOBucket
-		if newServiceBuckets, err = createBuckets(&newService, cfg, objectStorageIAM.GetClient(c.Request.Context()), true); err != nil {
+		if newServiceBuckets, err = createBuckets(&newService, cfg, objectStorageIAM.GetClient(c.Request.Context()), true, isAdminUser); err != nil {
 			if err == errInput {
 				c.String(http.StatusBadRequest, err.Error())
 			} else {
@@ -322,7 +318,7 @@ func MakeUpdateHandler(cfg *types.Config, back types.ServerlessBackend) gin.Hand
 				}
 				if oldServiceBuckets[b.BucketName] {
 					// If the visibility of the bucket has changed remove old policies and config new ones
-					if oldService.Visibility != newService.Visibility && !utils.IsRustFSConfig(cfg) {
+					if oldService.Visibility != newService.Visibility {
 						err := objectStorageIAM.GetClient(c.Request.Context()).UnsetPolicies(types.MinIOBucket{
 							BucketName:   b.BucketName,
 							AllowedUsers: oldService.AllowedUsers,
@@ -340,7 +336,7 @@ func MakeUpdateHandler(cfg *types.Config, back types.ServerlessBackend) gin.Hand
 						if err != nil {
 							c.String(http.StatusInternalServerError, fmt.Sprintf("Error creating the service: %v", err))
 						}
-					} else if !utils.IsRustFSConfig(cfg) {
+					} else {
 						if newService.Visibility == types.RESTRICTED {
 							err := objectStorageIAM.GetClient(c.Request.Context()).UpdateServiceGroup(b.BucketName, newService.AllowedUsers)
 							if err != nil {
@@ -352,20 +348,9 @@ func MakeUpdateHandler(cfg *types.Config, back types.ServerlessBackend) gin.Hand
 					oldServiceBuckets[b.BucketName] = false
 				} else {
 					// If the bucket didn't exist on the old service assume its created an set policies & webhooks
-					if !utils.IsRustFSConfig(cfg) {
-						err := objectStorageIAM.GetClient(c.Request.Context()).SetPolicies(b)
-						if err != nil {
-							c.String(http.StatusInternalServerError, fmt.Sprintf("Error creating the service: %v", err))
-							return
-						}
-					}
-					// Register minio webhook and restart the server
-					if err = registerMinIOWebhook(newService.Name, newService.Token, cfg); err != nil {
-						uerr := back.UpdateService(*oldService)
-						if uerr != nil {
-							log.Println(uerr.Error())
-						}
-						c.String(http.StatusInternalServerError, err.Error())
+					err := objectStorageIAM.GetClient(c.Request.Context()).SetPolicies(b)
+					if err != nil {
+						c.String(http.StatusInternalServerError, fmt.Sprintf("Error creating the service: %v", err))
 						return
 					}
 				}
@@ -374,7 +359,7 @@ func MakeUpdateHandler(cfg *types.Config, back types.ServerlessBackend) gin.Hand
 
 		for key, value := range oldServiceBuckets {
 			// If the bucket was not used in the new service definition set it to private
-			if value && !utils.IsRustFSConfig(cfg) {
+			if value {
 				err := objectStorageIAM.GetClient(c.Request.Context()).SetPolicies(types.MinIOBucket{BucketName: key, Visibility: types.PRIVATE})
 				if err != nil {
 					c.String(http.StatusInternalServerError, "error setting new policies: %v", err)
@@ -429,6 +414,13 @@ func MakeUpdateHandler(cfg *types.Config, back types.ServerlessBackend) gin.Hand
 			}
 		}
 
+		// Refresh existing webhook targets as well: pre-upgrade targets still
+		// use the public service token and must be migrated to the private one.
+		if err := registerMinIOWebhook(newService.Name, newService.Token, cfg); err != nil {
+			c.String(http.StatusInternalServerError, err.Error())
+			return
+		}
+
 		if err := back.UpdateService(newService); err != nil {
 			uerr := back.UpdateService(*oldService)
 			if uerr != nil {
@@ -460,4 +452,30 @@ func MakeUpdateHandler(cfg *types.Config, back types.ServerlessBackend) gin.Hand
 
 		c.Status(http.StatusNoContent)
 	}
+}
+
+func validateServiceUpdate(oldService, newService *types.Service, cfg *types.Config) error {
+	// Validate the service specification (including KServe configuration if present)
+	if err := newService.ValidateUpdate(oldService); err != nil {
+		return err
+	}
+
+	if err := validateServiceMountOptions(newService); err != nil {
+		return err
+	}
+
+	// Check if any Model Serving backends is supported in this OSCAR deployment
+	// If not supported, return an error
+	// If supported, add a label to the service indicating that it is a KServe service
+	if newService.IsModelServing() {
+		if !newService.ModelServing.IsTypeSupportedByOSCAR(cfg) {
+			return fmt.Errorf("model serving is not supported in this OSCAR deployment")
+		}
+		if newService.Labels == nil {
+			newService.Labels = make(map[string]string)
+		}
+		newService.Labels["kserve"] = "true"
+	}
+
+	return nil
 }

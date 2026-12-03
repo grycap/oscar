@@ -20,6 +20,7 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"math/big"
 	"strings"
@@ -144,10 +145,10 @@ func TestMakeCreateHandler(t *testing.T) {
 
 		if hreq.URL.Path == "/minio/admin/v3/info" {
 			rw.WriteHeader(http.StatusOK)
-			rw.Write([]byte(`{"Mode": "local", "Region": "us-east-1"}`))
+			_, _ = rw.Write([]byte(`{"Mode": "local", "Region": "us-east-1"}`))
 		} else if strings.HasPrefix(hreq.URL.Path, "/minio/admin/v3/info-canned-policy") {
 			rw.WriteHeader(http.StatusOK)
-			rw.Write([]byte(`{
+			_, _ = rw.Write([]byte(`{
 				"Version": "2012-10-17",
 				"Statement": [
 					{
@@ -163,13 +164,13 @@ func TestMakeCreateHandler(t *testing.T) {
 			}`))
 		} else if strings.HasPrefix(hreq.URL.Path, "/minio/admin/v3/set-user-or-group-policy") {
 			rw.WriteHeader(http.StatusOK)
-			rw.Write([]byte(`{"status":"success","binding":"done"}`))
+			_, _ = rw.Write([]byte(`{"status":"success","binding":"done"}`))
 		} else if hreq.Method == http.MethodGet && strings.HasPrefix(hreq.URL.Path, "/test") && hreq.URL.RawQuery == "location=" {
 			rw.WriteHeader(http.StatusOK)
-			rw.Write([]byte(`<LocationConstraint xmlns="http://s3.amazonaws.com/doc/2006-03-01/"/>`))
+			_, _ = rw.Write([]byte(`<LocationConstraint xmlns="http://s3.amazonaws.com/doc/2006-03-01/"/>`))
 		} else {
 			rw.WriteHeader(http.StatusOK)
-			rw.Write([]byte(`{"status": "success"}`))
+			_, _ = rw.Write([]byte(`{"status": "success"}`))
 		}
 	}))
 
@@ -199,23 +200,22 @@ func TestMakeCreateHandler(t *testing.T) {
 		visibility     string
 		allowedUsers   []string
 		expectedStatus int
+		namespace      string
+		authHeader     string
 	}{
-		{"PublicVisibility", "public", []string{}, http.StatusCreated},
-		{"InvalidVisibility", "private", []string{}, http.StatusCreated},
-		{"EmptyVisibility", "", []string{}, http.StatusCreated}, // Assuming default is allowed
+		{name: "PublicVisibility", visibility: "public", expectedStatus: http.StatusCreated},
+		{name: "InvalidVisibility", visibility: "private", expectedStatus: http.StatusCreated},
+		{name: "EmptyVisibility", expectedStatus: http.StatusCreated}, // Assuming default is allowed
+		{name: "AdminCustomNamespace", visibility: "private", expectedStatus: http.StatusCreated, namespace: "custom-admin-ns", authHeader: "Basic admin"},
 	}
 
 	for _, s := range scenarios {
 		t.Run(s.name, func(t *testing.T) {
 			w := httptest.NewRecorder()
-			allowedUsersJSON := "["
-			for i, user := range s.allowedUsers {
-				if i > 0 {
-					allowedUsersJSON += ","
-				}
-				allowedUsersJSON += `"` + user + `"`
+			namespaceJSON := ""
+			if s.namespace != "" {
+				namespaceJSON = `,"namespace":"` + s.namespace + `"`
 			}
-			allowedUsersJSON += "]"
 
 			body := strings.NewReader(`
 				{
@@ -225,7 +225,6 @@ func TestMakeCreateHandler(t *testing.T) {
 					"cpu": "1.0",
 					"log_level": "CRITICAL",
 					"image": "ghcr.io/grycap/cowsay",
-					"alpine": false,
 					"script": "test",
 					"input": [
 					],
@@ -247,22 +246,68 @@ func TestMakeCreateHandler(t *testing.T) {
 					"isolation_level": "",
 					"bucket_list": [],
 					"visibility": "` + s.visibility + `",
-					"allowed_users": []
+					"allowed_users": []` + namespaceJSON + `
 				}`)
 
 			req, _ := http.NewRequest("POST", "/system/services", body)
-			req.Header.Add("Authorization", "Bearer token")
+			if s.authHeader == "" {
+				req.Header.Add("Authorization", "Bearer token")
+			} else {
+				req.Header.Add("Authorization", s.authHeader)
+			}
 			r.ServeHTTP(w, req)
 
 			if w.Code != s.expectedStatus {
 				fmt.Println("response: ", w.Body)
 				t.Errorf("expecting code %d, got %d", s.expectedStatus, w.Code)
 			}
+			if w.Code == http.StatusCreated {
+				expectedNamespace := utils.BuildUserNamespace(&cfg, "somelonguid@egi.eu")
+				if s.namespace != "" {
+					expectedNamespace = s.namespace
+				}
+				if back.CreatedService == nil || back.CreatedService.Namespace != expectedNamespace {
+					t.Fatalf("expected service in namespace %q, got %+v", expectedNamespace, back.CreatedService)
+				}
+			}
 		})
 	}
 
+	testScriptlessServices(t, r, &cfg, http.MethodPost)
+
 	// Close the fake MinIO server
 	defer server.Close()
+}
+
+func TestMakeCreateHandlerRejectsClientNamespace(t *testing.T) {
+	for _, namespace := range []string{"other-tenant", "oscar-svc"} {
+		t.Run(namespace, func(t *testing.T) {
+			kubeClientset := testclient.NewSimpleClientset()
+			back := backends.MakeFakeBackend()
+			back.SetKubeClientset(kubeClientset)
+			cfg := &types.Config{ServicesNamespace: "oscar-svc", MinIOProvider: &types.MinIOProvider{Endpoint: "http://127.0.0.1:1"}}
+			r := gin.New()
+			r.Use(func(c *gin.Context) {
+				c.Set("uidOrigin", "owner@example.com")
+				c.Set("multitenancyConfig", auth.NewMultitenancyConfig(kubeClientset, "owner@example.com"))
+				c.Next()
+			})
+			r.POST("/system/services", MakeCreateHandler(cfg, back))
+
+			body := fmt.Sprintf(`{"name":"svc","image":"img","script":"echo test","namespace":%q,"environment":{"secrets":{"key":"value"}}}`, namespace)
+			req := httptest.NewRequest(http.MethodPost, "/system/services", strings.NewReader(body))
+			req.Header.Set("Authorization", "Bearer token")
+			resp := httptest.NewRecorder()
+			r.ServeHTTP(resp, req)
+
+			if resp.Code != http.StatusBadRequest || !strings.Contains(resp.Body.String(), "namespace") {
+				t.Fatalf("expected namespace rejection (400), got %d: %s", resp.Code, resp.Body.String())
+			}
+			if back.CreatedService != nil || len(kubeClientset.Actions()) != 0 {
+				t.Fatalf("rejected request wrote resources: service=%v, actions=%v", back.CreatedService, kubeClientset.Actions())
+			}
+		})
+	}
 }
 
 func TestMakeCreateHandlerWebhookError(t *testing.T) {
@@ -274,7 +319,7 @@ func TestMakeCreateHandlerWebhookError(t *testing.T) {
 		// Simulate MinIO info ok, but webhook restart error
 		if hreq.URL.Path == "/minio/admin/v3/info" {
 			rw.WriteHeader(http.StatusOK)
-			rw.Write([]byte(`{"Mode": "local", "Region": "us-east-1"}`))
+			_, _ = rw.Write([]byte(`{"Mode": "local", "Region": "us-east-1"}`))
 			return
 		}
 		if strings.HasPrefix(hreq.URL.Path, "/minio/admin/v3/service") {
@@ -282,7 +327,7 @@ func TestMakeCreateHandlerWebhookError(t *testing.T) {
 			return
 		}
 		rw.WriteHeader(http.StatusOK)
-		rw.Write([]byte(`{"Status": "success"}`))
+		_, _ = rw.Write([]byte(`{"Status": "success"}`))
 	}))
 	defer server.Close()
 
@@ -324,12 +369,12 @@ func TestMakeCreateHandlerVolumeFlows(t *testing.T) {
 		}
 		if hreq.URL.Path == "/minio/admin/v3/info" {
 			rw.WriteHeader(http.StatusOK)
-			rw.Write([]byte(`{"Mode": "local", "Region": "us-east-1"}`))
+			_, _ = rw.Write([]byte(`{"Mode": "local", "Region": "us-east-1"}`))
 			return
 		}
 		if strings.HasPrefix(hreq.URL.Path, "/minio/admin/v3/info-canned-policy") {
 			rw.WriteHeader(http.StatusOK)
-			rw.Write([]byte(`{
+			_, _ = rw.Write([]byte(`{
 				"Version": "2012-10-17",
 				"Statement": [
 					{
@@ -347,16 +392,16 @@ func TestMakeCreateHandlerVolumeFlows(t *testing.T) {
 		}
 		if strings.HasPrefix(hreq.URL.Path, "/minio/admin/v3/set-user-or-group-policy") {
 			rw.WriteHeader(http.StatusOK)
-			rw.Write([]byte(`{"status":"success","binding":"done"}`))
+			_, _ = rw.Write([]byte(`{"status":"success","binding":"done"}`))
 			return
 		}
 		if hreq.Method == http.MethodGet && strings.HasPrefix(hreq.URL.Path, "/test") && hreq.URL.RawQuery == "location=" {
 			rw.WriteHeader(http.StatusOK)
-			rw.Write([]byte(`<LocationConstraint xmlns="http://s3.amazonaws.com/doc/2006-03-01/"/>`))
+			_, _ = rw.Write([]byte(`<LocationConstraint xmlns="http://s3.amazonaws.com/doc/2006-03-01/"/>`))
 			return
 		}
 		rw.WriteHeader(http.StatusOK)
-		rw.Write([]byte(`{"status":"success"}`))
+		_, _ = rw.Write([]byte(`{"status":"success"}`))
 	}))
 	defer server.Close()
 
@@ -505,6 +550,10 @@ func TestMakeCreateHandlerEnforcesMinIOQuotaForServiceBuckets(t *testing.T) {
 			w.Header().Set("Content-Type", "application/xml")
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte(`<Tagging><TagSet><Tag><Key>owner</Key><Value>` + user + `</Value></Tag></TagSet></Tagging>`))
+		case r.Method == http.MethodGet && strings.Contains(r.URL.RawQuery, "location"):
+			w.Header().Set("Content-Type", "application/xml")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`<LocationConstraint xmlns="http://s3.amazonaws.com/doc/2006-03-01/">us-east-1</LocationConstraint>`))
 		default:
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write([]byte(`{"Status":"success"}`))
@@ -523,6 +572,24 @@ func TestMakeCreateHandlerEnforcesMinIOQuotaForServiceBuckets(t *testing.T) {
 
 	if resp.Code != http.StatusForbidden {
 		t.Fatalf("expected 403, got %d: %s", resp.Code, resp.Body.String())
+	}
+	var quotaResp struct {
+		Status  string         `json:"status"`
+		Code    string         `json:"code"`
+		Error   string         `json:"error"`
+		Details map[string]any `json:"details"`
+	}
+	if err := json.Unmarshal(resp.Body.Bytes(), &quotaResp); err != nil {
+		t.Fatalf("expected machine-readable JSON quota response, got %q: %v", resp.Body.String(), err)
+	}
+	if quotaResp.Status != "error" || quotaResp.Code != "QuotaExceeded" {
+		t.Fatalf("unexpected quota rejection body: status=%q code=%q", quotaResp.Status, quotaResp.Code)
+	}
+	if quotaResp.Error == "" {
+		t.Errorf("expected non-empty error message in quota rejection body")
+	}
+	if got, ok := quotaResp.Details["limit"].(float64); !ok || got != 1 {
+		t.Errorf("expected quota limit 1 in details, got %v", quotaResp.Details["limit"])
 	}
 	if back.CreatedService != nil {
 		t.Fatalf("service was created despite bucket quota rejection")
@@ -837,18 +904,31 @@ func TestValidateServiceCreation(t *testing.T) {
 	}
 
 	tests := []struct {
-		name    string
-		service types.Service
-		cfg     *types.Config
-		wantErr bool
+		name            string
+		service         types.Service
+		cfg             *types.Config
+		wantErr         bool
+		wantErrContains string
+		wantKserveTag   bool
 	}{
+		{
+			name: "documented notebook mount options",
+			service: types.Service{
+				Name: "notebook", Image: "img", CPU: "0.2", Script: "echo test",
+				Visibility: types.PUBLIC, IsolationLevel: types.IsolationLevelService,
+				Mount: types.StorageIOConfig{Provider: "minio.default", Path: "/notebook", Options: "--buffer-size 128M --vfs-read-chunk-size 64M"},
+			},
+			cfg: cfg,
+		},
 		{
 			name: "valid non-kserve service",
 			service: types.Service{
 				Name:           "svc",
 				Image:          "img",
-				Visibility:     "public",
+				CPU:            "0.2",
+				Visibility:     types.PUBLIC,
 				IsolationLevel: types.IsolationLevelService,
+				Script:         "echo test",
 			},
 			cfg:     cfg,
 			wantErr: false,
@@ -858,8 +938,10 @@ func TestValidateServiceCreation(t *testing.T) {
 			service: types.Service{
 				Name:           "svc",
 				Image:          "img",
+				CPU:            "0.2",
 				Visibility:     "invalid",
 				IsolationLevel: types.IsolationLevelService,
+				Script:         "echo test",
 			},
 			cfg:     cfg,
 			wantErr: true,
@@ -869,8 +951,10 @@ func TestValidateServiceCreation(t *testing.T) {
 			service: types.Service{
 				Name:           "svc",
 				Image:          "img",
-				Visibility:     "public",
+				CPU:            "0.2",
+				Visibility:     types.PUBLIC,
 				IsolationLevel: types.IsolationLevelUser,
+				Script:         "echo test",
 			},
 			cfg:     cfg,
 			wantErr: false,
@@ -879,20 +963,140 @@ func TestValidateServiceCreation(t *testing.T) {
 			name: "kserve service when unsupported",
 			service: types.Service{
 				Name:           "svc",
+				CPU:            "0.2",
+				Memory:         "256Mi",
 				IsolationLevel: types.IsolationLevelService,
-				Kserve: &types.Kserve{
-					Type:       types.KserveTypeInferenceService,
-					StorageUri: "s3://model",
-					Inference: &types.KserveInference{
+				Visibility:     types.PRIVATE,
+				ModelServing: &types.ModelServing{
+					Spec: &types.KserveInference{
+						Source:      "s3://model",
 						ModelFormat: "onnx",
+						APIVersion:  "v1",
 					},
+				},
+				Script: "echo test",
+			},
+			cfg: &types.Config{
+				KserveEnable:             false,
+				ExposedServicesRouteKind: types.HTTPROUTE,
+			},
+			wantErr:         true,
+			wantErrContains: "not supported",
+		},
+		{
+			name: "kserve service when supported",
+			service: types.Service{
+				Name:           "svc",
+				CPU:            "0.2",
+				Memory:         "256Mi",
+				IsolationLevel: types.IsolationLevelService,
+				Visibility:     types.PRIVATE,
+				ModelServing: &types.ModelServing{
+					Spec: &types.KserveInference{
+						ModelFormat: "onnx",
+						Source:      "s3://model",
+						APIVersion:  "v2",
+					},
+				},
+			},
+			cfg: &types.Config{
+				KserveEnable:             true,
+				ExposedServicesRouteKind: types.HTTPROUTE,
+			},
+			wantErr:       false,
+			wantKserveTag: true,
+		},
+		{
+			name: "kserve llm service when supported",
+			service: types.Service{
+				Name:           "svc",
+				CPU:            "0.2",
+				IsolationLevel: types.IsolationLevelService,
+				Visibility:     types.PRIVATE,
+				ModelServing: &types.ModelServing{
+					Spec: &types.KserveLLMInference{Source: "hf://model"},
+				},
+			},
+			cfg: &types.Config{
+				KserveEnable:             true,
+				ExposedServicesRouteKind: types.HTTPROUTE,
+			},
+			wantErr:       false,
+			wantKserveTag: true,
+		},
+		{
+			name: "model serving without spec",
+			service: types.Service{
+				Name:           "svc",
+				CPU:            "0.2",
+				IsolationLevel: types.IsolationLevelService,
+				Visibility:     types.PRIVATE,
+				ModelServing:   &types.ModelServing{},
+			},
+			cfg: &types.Config{
+				KserveEnable:             true,
+				ExposedServicesRouteKind: types.HTTPROUTE,
+			},
+			wantErr:         true,
+			wantErrContains: "invalid ModelServing service type",
+		},
+		{
+			name: "kserve inference without source",
+			service: types.Service{
+				Name:           "svc",
+				CPU:            "0.2",
+				IsolationLevel: types.IsolationLevelService,
+				Visibility:     types.PRIVATE,
+				ModelServing: &types.ModelServing{
+					Spec: &types.KserveInference{ModelFormat: "onnx", APIVersion: "v1"},
+				},
+			},
+			cfg: &types.Config{
+				KserveEnable:             true,
+				ExposedServicesRouteKind: types.HTTPROUTE,
+			},
+			wantErr:         true,
+			wantErrContains: "model Source is required",
+		},
+		{
+			name: "kserve service with unsupported route kind",
+			service: types.Service{
+				Name:           "svc",
+				CPU:            "0.2",
+				IsolationLevel: types.IsolationLevelService,
+				Visibility:     types.PRIVATE,
+				ModelServing: &types.ModelServing{
+					Spec: &types.KserveInference{ModelFormat: "onnx", Source: "s3://model", APIVersion: "v1"},
+				},
+			},
+			cfg: &types.Config{
+				KserveEnable:             true,
+				ExposedServicesRouteKind: "ingress",
+			},
+			wantErr:         true,
+			wantErrContains: "not supported",
+		},
+		{
+			name: "exposed service with default command true",
+			service: types.Service{
+				Name:           "svc",
+				Image:          "img",
+				CPU:            "0.2",
+				Memory:         "256Mi",
+				Visibility:     types.PRIVATE,
+				IsolationLevel: types.IsolationLevelService,
+				Expose: types.Expose{
+					APIPort:        []int{8080},
+					ProbeMode:      "legacy",
+					AuthType:       "basic",
+					DefaultCommand: true,
 				},
 			},
 			cfg: &types.Config{
 				KserveEnable:             false,
 				ExposedServicesRouteKind: types.HTTPROUTE,
 			},
-			wantErr: true,
+			wantErr: false,
 		},
 	}
 
@@ -904,6 +1108,12 @@ func TestValidateServiceCreation(t *testing.T) {
 			}
 			if !tt.wantErr && err != nil {
 				t.Fatalf("unexpected error: %v", err)
+			}
+			if tt.wantErrContains != "" && (err == nil || !strings.Contains(err.Error(), tt.wantErrContains)) {
+				t.Fatalf("error = %v, want to contain %q", err, tt.wantErrContains)
+			}
+			if tt.wantKserveTag && tt.service.Labels["kserve"] != "true" {
+				t.Fatalf("expected label kserve=true, got %v", tt.service.Labels)
 			}
 		})
 	}
@@ -937,7 +1147,7 @@ func TestServiceWithSameNameExists(t *testing.T) {
 		},
 		{
 			name:          "gone error treated as not existing",
-			backendErr:    k8serr.NewGone("resource gone"),
+			backendErr:    k8serr.NewGone("resource gone"), //nolint:staticcheck // handlers rely on IsGone, which matches StatusReasonGone
 			expectedExist: false,
 			expectErr:     false,
 		},
@@ -1022,11 +1232,11 @@ func TestCheckIdentity(t *testing.T) {
 	server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/.well-known/openid-configuration":
-			w.Write([]byte(`{"issuer":"` + server.URL + `","userinfo_endpoint":"` + server.URL + `/userinfo","jwks_uri":"` + server.URL + `/keys"}`))
+			_, _ = w.Write([]byte(`{"issuer":"` + server.URL + `","userinfo_endpoint":"` + server.URL + `/userinfo","jwks_uri":"` + server.URL + `/keys"}`))
 		case "/userinfo":
-			w.Write([]byte(`{"sub":"user@example.com","group_membership":["` + vo + `"]}`))
+			_, _ = w.Write([]byte(`{"sub":"user@example.com","group_membership":["` + vo + `"]}`))
 		case "/keys":
-			w.Write([]byte(jwk))
+			_, _ = w.Write([]byte(jwk))
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}

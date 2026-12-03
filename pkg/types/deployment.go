@@ -19,6 +19,7 @@ package types
 import metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 const (
+	DeploymentStateInit        = "init"
 	DeploymentStatePending     = "pending"
 	DeploymentStateReady       = "ready"
 	DeploymentStateDegraded    = "degraded"
@@ -26,10 +27,10 @@ const (
 	DeploymentStateStopped     = "stopped"
 	DeploymentStateUnavailable = "unavailable"
 
-	DeploymentResourceKindExposedService = "exposed_service"
-	DeploymentResourceKindKserveService  = "kserve_service"
-	DeploymentResourceKindKnativeService = "knative_service"
-	DeploymentResourceKindUnavailable    = "unavailable"
+	DeploymentResourceKindExposedService      = "exposed_service"
+	DeploymentResourceKindModelServingService = "model_serving_service"
+	DeploymentResourceKindKnativeService      = "knative_service"
+	DeploymentResourceKindUnavailable         = "unavailable"
 )
 
 type ServiceDeploymentStatus struct {

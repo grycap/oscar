@@ -21,7 +21,6 @@ import (
 	"fmt"
 	"log"
 	"net/http"
-	"os"
 	"reflect"
 	"strings"
 
@@ -38,7 +37,6 @@ import (
 
 var allUserGroupNotExist = "unable to remove bucket from policy \"" + types.ALL_USERS_GROUP + "\", policy '" + types.ALL_USERS_GROUP + "' does not exist"
 var bucketNotExist = "NoSuchBucket: The specified bucket does not exist"
-var deleteLogger = log.New(os.Stdout, "[DELETE-HANDLER] ", log.Flags())
 
 // MakeDeleteHandler godoc
 // @Summary Delete service
@@ -82,6 +80,8 @@ func MakeDeleteHandler(cfg *types.Config, back types.ServerlessBackend) gin.Hand
 		if err != nil {
 			if errors.IsNotFound(err) || errors.IsGone(err) {
 				c.Status(http.StatusNotFound)
+			} else if strings.Contains(err.Error(), "does not have a registered ConfigMap") {
+				c.String(http.StatusForbidden, "You do not have permission to delete this service")
 			} else {
 				c.String(http.StatusInternalServerError, err.Error())
 			}
@@ -140,7 +140,7 @@ func MakeDeleteHandler(cfg *types.Config, back types.ServerlessBackend) gin.Hand
 			c.String(http.StatusInternalServerError, "Error deleting service buckets: ", err)
 		}
 
-		if len(service.BucketList) > 0 && strings.ToUpper(service.IsolationLevel) == types.IsolationLevelUser && !utils.IsRustFSConfig(cfg) {
+		if len(service.BucketList) > 0 && strings.ToUpper(service.IsolationLevel) == types.IsolationLevelUser {
 			for i, b := range service.BucketList {
 				err = objectStorageIAM.GetClient(c.Request.Context()).RemoveResource(b, service.AllowedUsers[i], false)
 				if err != nil {
@@ -210,6 +210,10 @@ func deleteBuckets(service *types.Service, cfg *types.Config, minIOAdminClient *
 		if err := disableInputNotifications(s3Client, service.GetObjectStorageWebhookARN(cfg.ObjectStorageType), bucketName); err != nil {
 			log.Printf("Error disabling MinIO input notifications for service \"%s\": %v\n", service.Name, err)
 		}
+		// If any storage path using this bucket has a retain policy, preserve it.
+		if in.IsRetainPolicy() {
+			continue
+		}
 		// Check if the bucket is in the mount path
 		if !sameStorage(in, service.Mount) {
 			err := deleteObjectStorageBuckets(s3Client, minIOAdminClient, types.MinIOBucket{
@@ -217,7 +221,7 @@ func deleteBuckets(service *types.Service, cfg *types.Config, minIOAdminClient *
 				Visibility:   service.Visibility,
 				AllowedUsers: service.AllowedUsers,
 				Owner:        service.Owner,
-			}, utils.IsRustFSConfig(cfg))
+			}, false)
 
 			if err != nil {
 				return fmt.Errorf("error while removing MinIO bucket %v", err)
@@ -272,13 +276,18 @@ func deleteBuckets(service *types.Service, cfg *types.Config, minIOAdminClient *
 				if err := disableInputNotifications(s3Client, service.GetObjectStorageWebhookARN(cfg.ObjectStorageType), outBucket); err != nil {
 					log.Printf("Error disabling MinIO input notifications for service \"%s\": %v\n", service.Name, err)
 				}
+				// If the output bucket has a retain policy, skip deletion
+				if out.IsRetainPolicy() {
+					continue
+				}
+
 				if !sameStorage(out, service.Mount) {
 					err := deleteObjectStorageBuckets(s3Client, minIOAdminClient, types.MinIOBucket{
 						BucketName:   outBucket,
 						Visibility:   service.Visibility,
 						AllowedUsers: service.AllowedUsers,
 						Owner:        service.Owner,
-					}, utils.IsRustFSConfig(cfg))
+					}, false)
 					if err != nil {
 						return fmt.Errorf("error while removing MinIO bucket %v", err)
 					}
@@ -308,12 +317,16 @@ func deleteBuckets(service *types.Service, cfg *types.Config, minIOAdminClient *
 				log.Printf("Error disabling MinIO input notifications for service \"%s\": %v\n", service.Name, err)
 			}
 
+			if isIsolatedBucketRetained(service, bucket) {
+				continue
+			}
+
 			err := deleteObjectStorageBuckets(s3Client, minIOAdminClient, types.MinIOBucket{
 				BucketName:   bucket,
 				Visibility:   types.PRIVATE,
 				AllowedUsers: []string{},
 				Owner:        service.Owner,
-			}, utils.IsRustFSConfig(cfg))
+			}, false)
 			if err != nil {
 				log.Printf("error while removing MinIO bucket %v", err)
 			}
@@ -326,7 +339,7 @@ func deleteBuckets(service *types.Service, cfg *types.Config, minIOAdminClient *
 		oldTags, _ := minIOAdminClient.GetTaggedMetadata(bucketName)
 		// Bucket metadata for filtering
 		// If bucket dont have already the tags, set them.
-		if oldTags != nil && len(oldTags) > 0 && oldTags["from_service"] != "" {
+		if len(oldTags) > 0 && oldTags["from_service"] != "" {
 			taggedService := oldTags["from_service"]
 			if taggedService == service.Name {
 				oldTags["from_service"] = ""
@@ -428,4 +441,20 @@ func getBucketNameFromPath(mountPath string) string {
 	mountPath = strings.Trim(mountPath, " /")
 	splitPath := strings.SplitN(mountPath, "/", 2)
 	return splitPath[0]
+}
+
+func isIsolatedBucketRetained(service *types.Service, bucketName string) bool {
+	for i := range service.Input {
+		baseBucket := getBucketNameFromPath(service.Input[i].Path)
+		if strings.HasPrefix(bucketName, baseBucket+"-") && service.Input[i].IsRetainPolicy() {
+			return true
+		}
+	}
+	for i := range service.Output {
+		baseBucket := getBucketNameFromPath(service.Output[i].Path)
+		if strings.HasPrefix(bucketName, baseBucket+"-") && service.Output[i].IsRetainPolicy() {
+			return true
+		}
+	}
+	return false
 }

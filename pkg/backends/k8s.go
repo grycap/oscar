@@ -24,6 +24,7 @@ import (
 	"strings"
 
 	"github.com/goccy/go-yaml"
+	"github.com/google/go-containerregistry/pkg/name"
 	"github.com/grycap/oscar/v4/pkg/backends/resources"
 	"github.com/grycap/oscar/v4/pkg/imagepuller"
 	"github.com/grycap/oscar/v4/pkg/types"
@@ -37,8 +38,6 @@ import (
 )
 
 const ConfigMapNameOSCAR = "additional-oscar-config"
-
-const exposedServiceAppLabelPrefix = "oscar-svc-exp-"
 
 // KubeBackend struct to represent a Kubernetes client to store services as podTemplates
 type KubeBackend struct {
@@ -389,13 +388,13 @@ func ListExposedServicePods(kubeClientset kubernetes.Interface, namespace, servi
 	})
 }
 
-func GetKserveServiceDeployment(kubeClientset kubernetes.Interface, namespace, serviceName, kserveType string) (*appsv1.Deployment, error) {
-	return kubeClientset.AppsV1().Deployments(namespace).Get(context.TODO(), utils.GetKservePodAndDplName(serviceName, kserveType), metav1.GetOptions{})
+func GetModelServingServiceDeployment(kubeClientset kubernetes.Interface, namespace, podAndDplName string) (*appsv1.Deployment, error) {
+	return kubeClientset.AppsV1().Deployments(namespace).Get(context.TODO(), podAndDplName, metav1.GetOptions{})
 }
 
-func ListKserveServicePods(kubeClientset kubernetes.Interface, namespace, serviceName string) (*v1.PodList, error) {
+func ListModelServingServicePods(kubeClientset kubernetes.Interface, namespace, labelSelector string) (*v1.PodList, error) {
 	return kubeClientset.CoreV1().Pods(namespace).List(context.TODO(), metav1.ListOptions{
-		LabelSelector: utils.GetKserveLabelSelector(serviceName),
+		LabelSelector: labelSelector,
 	})
 }
 
@@ -412,29 +411,42 @@ func ListKnativeServicePods(kubeClientset kubernetes.Interface, namespace, servi
 }
 
 func checkAdditionalConfig(configName string, configNamespace string, service types.Service, cfg *types.Config, kubeClientset kubernetes.Interface) error {
-	// Get the configMapwith the service additional settings
 	cm, err := GetOSCARCMConfiguration(kubeClientset, cfg.AdditionalConfigPath, cfg.Namespace)
+	if apierrors.IsNotFound(err) {
+		return nil // No additional configuration: images are unrestricted.
+	}
 	if err != nil {
+		return fmt.Errorf("cannot read image repository policy: %w", err)
+	}
+
+	var allowed []string
+	if err := json.Unmarshal([]byte(cm.Data[types.AIR]), &allowed); err != nil || allowed == nil {
+		return fmt.Errorf("invalid image repository policy in %q", cfg.AdditionalConfigPath)
+	}
+	if len(allowed) == 0 {
+		return nil // An empty allowlist explicitly disables the restriction.
+	}
+
+	repositories := parseAllowedRepositories(allowed, cfg.AdditionalConfigPath)
+	if len(repositories) == 0 {
+		// The allowlist has no valid entry; do not block service creation.
+		log.Printf("WARNING: image repository policy in %q has no valid entries; image restriction disabled", cfg.AdditionalConfigPath)
 		return nil
 	}
 
-	var air []string
-	// Unmarshal the FDL stored in the configMap
-	err = json.Unmarshal([]byte(cm.Data[types.AIR]), &air)
+	image, err := name.ParseReference(service.Image)
 	if err != nil {
-		return nil
+		return fmt.Errorf("invalid image reference %q: %w", service.Image, err)
 	}
-
-	if len(air) > 0 {
-		for _, prefix := range air {
-			if strings.Contains(service.Image, prefix) {
-				return nil
-			}
+	imageRepo := image.Context()
+	for _, allowedRepo := range repositories {
+		if imageRepo.RegistryStr() == allowedRepo.RegistryStr() &&
+			(imageRepo.RepositoryStr() == allowedRepo.RepositoryStr() ||
+				strings.HasPrefix(imageRepo.RepositoryStr(), allowedRepo.RepositoryStr()+"/")) {
+			return nil
 		}
-		return fmt.Errorf("image %s is not allowed for pull on the cluster. Check the additional configuration file on '%s'", service.Image, cfg.AdditionalConfigPath)
 	}
-
-	return nil
+	return fmt.Errorf("image %s is not allowed for pull on the cluster. Check the additional configuration file on '%s'", service.Image, cfg.AdditionalConfigPath)
 }
 
 func createServiceConfigMap(service *types.Service, namespace string, kubeClientset kubernetes.Interface) error {

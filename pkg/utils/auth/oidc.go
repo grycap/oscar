@@ -117,15 +117,9 @@ func getOIDCMiddleware(kubeClientset kubernetes.Interface, objectStorageIAM obje
 		if oidcConfig != nil {
 			issuerManager.config = oidcConfig
 		}
-		if err != nil {
-			return func(c *gin.Context) {
-				c.AbortWithStatus(http.StatusUnauthorized)
-				return
-			}
+		if err == nil {
+			ClusterOidcManagers[iss] = issuerManager
 		}
-
-		ClusterOidcManagers[iss] = issuerManager
-
 	}
 
 	mc := NewMultitenancyConfig(kubeClientset, cfg.OIDCSubject)
@@ -141,11 +135,13 @@ func getOIDCMiddleware(kubeClientset kubernetes.Interface, objectStorageIAM obje
 		iss, err := GetIssuerFromToken(rawToken)
 		if err != nil {
 			c.String(http.StatusBadRequest, fmt.Sprintf("%v", err))
+			c.Abort()
 			return
 		}
 		oidcManager := ClusterOidcManagers[iss]
 		if oidcManager == nil {
 			c.String(http.StatusUnauthorized, fmt.Sprintf("'%s' is not listed as an authorized issuer", iss))
+			c.Abort()
 			return
 		}
 		// Check the token
@@ -157,6 +153,7 @@ func getOIDCMiddleware(kubeClientset kubernetes.Interface, objectStorageIAM obje
 		ui, err := oidcManager.GetUserInfo(rawToken)
 		if err != nil {
 			c.String(http.StatusInternalServerError, fmt.Sprintf("%v", err))
+			c.Abort()
 			return
 		}
 		uid := ui.Subject
@@ -173,11 +170,13 @@ func getOIDCMiddleware(kubeClientset kubernetes.Interface, objectStorageIAM obje
 			err = mc.CreateSecretForOIDC(uid, sk)
 			if err != nil {
 				c.String(http.StatusInternalServerError, fmt.Sprintf("Error creating secret for user %s: %v", uid, err))
+				c.Abort()
 				return
 			}
 			err = objectStorageIAM.CreateUser(c.Request.Context(), uid, sk)
 			if err != nil {
 				c.String(http.StatusInternalServerError, fmt.Sprintf("Error creating object-storage user for uid %s: %v", uid, err))
+				c.Abort()
 				return
 			}
 		}
@@ -185,17 +184,20 @@ func getOIDCMiddleware(kubeClientset kubernetes.Interface, objectStorageIAM obje
 		// Create Kueue ClusterQueue and LocalQueue for the user if they don't exist
 		if err := utils.CreateKueueUserQueuesIfDontExist(cfg, uid); err != nil {
 			c.String(http.StatusInternalServerError, fmt.Sprintf("Error creating Kueue ClusterQueue for user %s: %v", uid, err))
+			c.Abort()
 			return
 		}
 		namespace, err := utils.EnsureUserNamespace(c.Request.Context(), kubeClientset, cfg, uid)
 		if err != nil {
 			c.String(http.StatusInternalServerError, fmt.Sprintf("error ensuring namespace for user %s: %v", uid, err))
+			c.Abort()
 			return
 		}
 
 		// Ensure Volume Quotas for the user
 		if _, err := utils.CreateMinIOQuotaConfigMapIfDontExist(c.Request.Context(), cfg, kubeClientset, namespace); err != nil {
 			c.String(http.StatusInternalServerError, fmt.Sprintf("Error creating Kueue ClusterQueue for user %s: %v", uid, err))
+			c.Abort()
 			return
 		}
 
@@ -345,7 +347,25 @@ func (om *oidcManager) IsAuthorised(rawToken string) bool {
 		// Call clearExpired to delete expired tokens
 		om.clearExpired()
 	}
+	return om.hasAuthorisedGroup(ui)
+}
 
+// IsAuthorisedWithUserInfo checks a token using UserInfo already retrieved by the caller.
+// The token is still verified before its groups are trusted.
+func (om *oidcManager) IsAuthorisedWithUserInfo(rawToken string, ui *userInfo) bool {
+	if ui == nil {
+		return false
+	}
+	// Check if the token is valid
+	_, err := om.provider.Verifier(om.config).Verify(context.TODO(), rawToken)
+	if err != nil {
+		return false
+	}
+	// The caller already fetched current UserInfo; avoid another fetch or a cache write.
+	return om.hasAuthorisedGroup(ui)
+}
+
+func (om *oidcManager) hasAuthorisedGroup(ui *userInfo) bool {
 	// Groups
 	for _, tokenGroup := range ui.Groups {
 		for _, authGroup := range om.groups {

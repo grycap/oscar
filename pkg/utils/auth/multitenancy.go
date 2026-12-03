@@ -21,8 +21,6 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"fmt"
-	"log"
-	"os"
 	"regexp"
 	"strings"
 
@@ -38,8 +36,6 @@ const ServiceLabelLength = 8
 const AccessKey = "accessKey"
 const SecretKey = "secretKey"
 const OIDCUID = "oidc_uid"
-
-var mcLogger = log.New(os.Stdout, "[OIDC-AUTH] ", log.Flags())
 
 type MultitenancyConfig struct {
 	kubeClientset kubernetes.Interface

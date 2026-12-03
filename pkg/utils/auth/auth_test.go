@@ -27,6 +27,17 @@ import (
 	"k8s.io/client-go/kubernetes/fake"
 )
 
+func TestSetMetricsServiceContext(t *testing.T) {
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	SetMetricsServiceContext(c, "service", "namespace")
+
+	service, serviceExists := c.Get(metricsServiceNameContextKey)
+	namespace, namespaceExists := c.Get(metricsServiceNamespaceContextKey)
+	if !serviceExists || service != "service" || !namespaceExists || namespace != "namespace" {
+		t.Fatalf("unexpected metrics service context: service=%v namespace=%v", service, namespace)
+	}
+}
+
 func TestGetAuthMiddleware(t *testing.T) {
 	cfg := &types.Config{
 		OIDCEnable: false,
@@ -131,10 +142,10 @@ func TestCustomAuth(t *testing.T) {
 		}
 		if hreq.URL.Path == "/minio/admin/v3/info" {
 			rw.WriteHeader(http.StatusOK)
-			rw.Write([]byte(`{"Mode": "local", "Region": "us-east-1"}`))
+			_, _ = rw.Write([]byte(`{"Mode": "local", "Region": "us-east-1"}`))
 		} else {
 			rw.WriteHeader(http.StatusOK)
-			rw.Write([]byte(`{"status": "success"}`))
+			_, _ = rw.Write([]byte(`{"status": "success"}`))
 		}
 	}))
 

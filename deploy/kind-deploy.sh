@@ -35,6 +35,7 @@ DEFAULT_MINIO_API_PORT=30300
 DEFAULT_MINIO_CONSOLE_PORT=30301
 DEFAULT_REGISTRY_PORT=5001
 DEFAULT_TRAEFIK_DASHBOARD_PORT=9080
+STORAGE_BACKEND="minio"
 OSCAR_IMAGE_BRANCH="master"
 OSCAR_HELM_IMAGE_OVERRIDES=""
 OSCAR_POST_DEPLOYMENT_IMAGE=""
@@ -46,12 +47,13 @@ ENABLE_OIDC="false"
 ENABLE_KUEUE="false"
 ENABLE_KSERVE="false"
 ENABLE_MINIO_QUOTAS="false"
-OSCAR_HOST="localhost"
+OSCAR_HOST="localhost.direct"
 OIDC_ISSUERS_DEFAULT="https://keycloak.grycap.net/realms/grycap"
 OIDC_GROUPS_DEFAULT="/oscar-staff, /oscar-test"
 GATEWAY_CONTROLLER="traefik"
 GATEWAY_CONTROLLER_SET="false"
 USE_DNS_WILDCARDS="true"
+STORAGE_ACCESS_KEY="minio"
 
 usage(){
     cat <<EOF
@@ -63,9 +65,10 @@ Options:
     --oidc                       Enable OIDC support for OSCAR (default: disabled).
     --kueue                      Enable Kueue support for CPU and memory quotas (default: disabled).
     --kserve                     Install KServe using deploy/kind-oscar-kserve.sh (default: disabled).
+    --storage=(minio|rustfs)     Select the storage backend to use (default: minio).
     --minio-quotas               Deploy MinIO with 1 replica and 4 PVCs to support bucket quotas.
     --wildcards[=true|false]     Enable or disable DNS wildcard support for Traefik (default: true).
-    --host HOST                  Use HOST as OSCAR host (default: localhost).
+    --host HOST                  Use HOST as OSCAR host (default: localhost.direct).
     --ingress                    Use NGINX Ingress as gateway controller.
     --traefik                    Use Traefik as gateway controller (default).
     -h, --help                   Show this help message and exit.
@@ -74,7 +77,7 @@ EOF
 
 showInfo(){
     echo "[*] This script will install a Kubernetes cluster using Kind along with all the required OSCAR services (if not installed): "
-    echo -e "\n- MinIO"
+    echo -e "\n- MinIO | RustFS"
     echo -e "- Helm"
     echo -e "- Kubectl\n"
 
@@ -545,13 +548,7 @@ deployMetrics(){
     helm repo add --force-update prometheus-community https://prometheus-community.github.io/helm-charts
     helm repo update
     helm upgrade --install prometheus-operator prometheus-community/kube-prometheus-stack \
-        --namespace monitoring \
-        --set server.service.type=ClusterIP \
-        --set server.persistentVolume.storageClass=nfs \
-        --set alertmanager.enabled=false \
-        --set pushgateway.enabled=false \
-        --set kubeStateMetrics.enabled=true \
-        --set nodeExporter.enabled=true
+        --namespace monitoring --values "$SCRIPT_DIR/../deploy/metrics/prometheus-values.kind.yaml" 2>/dev/null || true
 
     echo -e "\n[*] Deploying Geo Ip ..."
     if [ -f "$SCRIPT_DIR/../deploy/metrics/geoip-pvc.yaml" ]; then
@@ -714,6 +711,30 @@ createKindCluster(){
         fi
         exit
     fi
+    installCalico
+}
+
+installCalico(){
+    local calico_version="v3.29.3"
+    local calico_manifest
+    calico_manifest=$(mktemp -t oscar-calico.XXXXXX)
+    echo -e "\n[*] Installing Calico CNI ..."
+    if ! curl -fsSL "https://raw.githubusercontent.com/projectcalico/calico/${calico_version}/manifests/calico.yaml" \
+        | sed 's#192.168.0.0/16#10.244.0.0/16#g' > "$calico_manifest"; then
+        echo -e "$RED[!]$END_COLOR Failed to download Calico manifest"
+        rm -f "$calico_manifest"
+        exit 1
+    fi
+    if ! kubectl apply -f "$calico_manifest"; then
+        echo -e "$RED[!]$END_COLOR Failed to install Calico"
+        rm -f "$calico_manifest"
+        exit 1
+    fi
+    rm -f "$calico_manifest"
+    if ! kubectl -n kube-system rollout status daemonset/calico-node --timeout=0s; then
+        echo -e "$RED[!]$END_COLOR Calico did not become ready"
+        exit 1
+    fi
 }
 
 while [ "$#" -gt 0 ]; do
@@ -737,6 +758,20 @@ while [ "$#" -gt 0 ]; do
             ;;
         --kserve)
             ENABLE_KSERVE="true"
+            shift
+            ;;
+        --storage)
+            shift
+            if [ "$#" -eq 0 ]; then
+                echo -e "$RED[!]$END_COLOR Missing value for --storage"
+                usage
+                exit 1
+            fi
+            STORAGE_BACKEND="$1"
+            shift
+            ;;
+        --storage=*)
+            STORAGE_BACKEND="${1#*=}"
             shift
             ;;
         --minio-quotas)
@@ -794,6 +829,18 @@ done
 
 showInfo
 
+STORAGE_BACKEND=$(echo "$STORAGE_BACKEND" | tr '[:upper:]' '[:lower:]')
+if [ "$STORAGE_BACKEND" != "minio" ] && [ "$STORAGE_BACKEND" != "rustfs" ]; then
+    echo -e "$RED[!]$END_COLOR Invalid storage backend: $STORAGE_BACKEND (expected: minio|rustfs)"
+    usage
+    exit 1
+fi
+
+if [ "$STORAGE_BACKEND" != "minio" ] && [ "$ENABLE_MINIO_QUOTAS" == "true" ]; then
+    echo -e "$ORANGE[*]$END_COLOR MinIO bucket quotas are only supported with the MinIO storage backend. Disabling quota support for $STORAGE_BACKEND."
+    ENABLE_MINIO_QUOTAS="false"
+fi
+
 echo -e "\n[*] Checking prerequisites ..."
 checkDocker
 checkKubectl
@@ -810,8 +857,17 @@ use_kserve="n"
 use_kueue="n"
 use_minio_quotas="n"
 if [ "$SKIP_PROMPTS" == "true" ]; then
-    echo "[*] Running in non-interactive mode: Knative, local registry, and OSCAR devel branch enabled."
+    echo "[*] Running in non-interactive mode: Knative, local registry, OSCAR devel branch, and default storage backend ($STORAGE_BACKEND) enabled."
 else
+    read -p "Choose the storage backend to use [minio/rustfs] (default: minio): " storage_choice </dev/tty
+    storage_choice=$(echo "$storage_choice" | tr '[:upper:]' '[:lower:]')
+    if [ -n "$storage_choice" ]; then
+        if [ "$storage_choice" != "minio" ] && [ "$storage_choice" != "rustfs" ]; then
+            echo -e "$RED[!]$END_COLOR Invalid storage backend: $storage_choice (expected: minio|rustfs)"
+            exit 1
+        fi
+        STORAGE_BACKEND="$storage_choice"
+    fi
     read -p "Do you want to use Knative Serving as Serverless Backend? [y/n] " use_knative </dev/tty
     read -p "Do you want suport for local docker images? [y/n] " local_reg </dev/tty
     read -p "Do you want to install OSCAR from the devel branch? [y/n] (default uses master) " use_devel_branch </dev/tty
@@ -850,7 +906,7 @@ else
     if [ "$ENABLE_KUEUE" != "true" ]; then
         read -p "Do you want to enable CPU and memory quotas with Kueue? [y/n] " use_kueue </dev/tty
     fi
-    if [ "$ENABLE_MINIO_QUOTAS" != "true" ]; then
+    if [ "$ENABLE_MINIO_QUOTAS" != "true" ] && [ "$STORAGE_BACKEND" == "minio" ]; then
         read -p "Do you want to enable MinIO bucket quotas? This deploys MinIO with 1 replica and 4 PVCs. [y/n] " use_minio_quotas </dev/tty
     fi
 fi
@@ -970,6 +1026,9 @@ if [ $(echo $local_reg | tr '[:upper:]' '[:lower:]') == "y" ]; then
 cat > $CONFIG_FILEPATH <<EOF
 kind: Cluster
 apiVersion: kind.x-k8s.io/v1alpha4
+networking:
+  disableDefaultCNI: true
+  podSubnet: "10.244.0.0/16"
 containerdConfigPatches:
 - |-
   [plugins."io.containerd.grpc.v1.cri".registry.mirrors."localhost:${reg_port}"]
@@ -1031,6 +1090,9 @@ else
 cat > $CONFIG_FILEPATH <<EOF
 kind: Cluster
 apiVersion: kind.x-k8s.io/v1alpha4
+networking:
+  disableDefaultCNI: true
+  podSubnet: "10.244.0.0/16"
 nodes:
 - role: control-plane
   kubeadmConfigPatches:
@@ -1065,23 +1127,52 @@ fi
 
 deployGatewayController
   
-#Deploy MinIO
-echo -e "\n[*] Deploying MinIO storage provider ..."
-helm repo add --force-update minio https://charts.min.io
-MINIO_HELM_MODE_ARGS="--set mode=standalone"
-if [ "$ENABLE_MINIO_QUOTAS" == "true" ]; then
-    MINIO_HELM_MODE_ARGS="--set mode=distributed --set replicas=1 --set drivesPerNode=4 --set persistence.size=2Gi"
+#Deploy storage backend
+if [ "$STORAGE_BACKEND" == "minio" ]; then
+    echo -e "\n[*] Deploying MinIO storage provider ..."
+    STORAGE_ENDPOINT_HOST="minio.minio"
+    helm repo add --force-update minio https://charts.min.io
+    MINIO_HELM_MODE_ARGS="--set mode=standalone"
+    if [ "$ENABLE_MINIO_QUOTAS" == "true" ]; then
+        MINIO_HELM_MODE_ARGS="--set mode=distributed --set replicas=1 --set drivesPerNode=4 --set persistence.size=2Gi"
+    fi
+    helm install minio minio/minio --namespace minio --set minioAPIPort="$HOST_MINIO_API_PORT" \
+     --set image.repository="pgsty/silo" --set image.tag="RELEASE.2026-09-16T00-00-00Z" \
+     --set mcImage.repository="pgsty/mc" --set mcImage.tag="RELEASE.2026-09-16T00-00-00Z" \
+     --set rootUser=minio,rootPassword=$MINIO_PASSWORD,service.port="$HOST_MINIO_API_PORT",service.type=NodePort,service.nodePort=$HOST_MINIO_API_PORT,consoleService.type=NodePort,consoleService.nodePort=$HOST_MINIO_CONSOLE_PORT,resources.requests.memory=512Mi,environment.MINIO_BROWSER_REDIRECT_URL=http://localhost:$HOST_MINIO_CONSOLE_PORT $MINIO_HELM_MODE_ARGS --create-namespace 
+else
+    echo -e "\n[*] Deploying RustFS storage provider ..."
+    STORAGE_ACCESS_KEY="rustfs"
+    STORAGE_ENDPOINT_HOST="rustfs-svc.rustfs"
+    helm repo add rustfs https://charts.rustfs.com
+    helm install rustfs rustfs/rustfs --namespace rustfs --create-namespace --version '>=1.0.0-0'\
+    --set secret.rustfs.access_key=$STORAGE_ACCESS_KEY \
+    --set secret.rustfs.secret_key=$MINIO_PASSWORD \
+    --set storageclass.name=standard \
+    --set storageclass.dataStorageSize=100Gi \
+    --set storageclass.logStorageSize=1Gi \
+    --set mode.standalone.enabled=true --set mode.distributed.enabled=false \
+    --set service.console.nodePort=$HOST_MINIO_CONSOLE_PORT \
+    --set service.endpoint.nodePort=$HOST_MINIO_API_PORT \
+    --set service.endpoint.port=$HOST_MINIO_API_PORT \
+    --set config.rustfs.address=":$HOST_MINIO_API_PORT" \
+    --set service.type=NodePort \
+    --set 'extraEnv[1].name=RUSTFS_CORS_ALLOWED_ORIGINS' \
+    --set-string 'extraEnv[1].value=*' \
+    --set 'extraEnv[2].name=RUSTFS_OUTBOUND_ALLOW_ORIGINS' \
+    --set-string 'extraEnv[2].value=http://oscar.oscar:8080' 
+    # Set sessionAffinity to None for rustfs-svc to avoid issues with access to the nodePort on localhost
+    # Production deployments should not use NodePort
+    kubectl patch svc rustfs-svc -n rustfs -p '{"spec":{"sessionAffinity":"None"}}'
 fi
-helm install minio minio/minio --namespace minio --set rootUser=minio,rootPassword=$MINIO_PASSWORD,service.type=NodePort,service.nodePort=$HOST_MINIO_API_PORT,consoleService.type=NodePort,consoleService.nodePort=$HOST_MINIO_CONSOLE_PORT,resources.requests.memory=512Mi,environment.MINIO_BROWSER_REDIRECT_URL=http://localhost:$HOST_MINIO_CONSOLE_PORT $MINIO_HELM_MODE_ARGS --create-namespace --version 5.4.0
-
 
 #Deploy NFS server provisioner
 echo -e "\n[*] Deploying NFS server provider ..."
 helm repo add --force-update nfs-ganesha-server-and-external-provisioner https://kubernetes-sigs.github.io/nfs-ganesha-server-and-external-provisioner/
 if [ $ARCH == "arm64" ]; then
-    helm install nfs-server-provisioner nfs-ganesha-server-and-external-provisioner/nfs-server-provisioner --set image.repository=ghcr.io/grycap/nfs-provisioner-arm64 --set image.tag=latest
+    helm install nfs-server-provisioner nfs-ganesha-server-and-external-provisioner/nfs-server-provisioner --set image.repository=ghcr.io/grycap/nfs-provisioner-arm64 --set image.tag=latest --set storageClass.reclaimPolicy=Retain
 else
-    helm install nfs-server-provisioner nfs-ganesha-server-and-external-provisioner/nfs-server-provisioner --set image.tag=v3.0.1
+    helm install nfs-server-provisioner nfs-ganesha-server-and-external-provisioner/nfs-server-provisioner --set image.tag=v3.0.1 --set storageClass.reclaimPolicy=Retain
 fi
 
 #Deploy metrics-server
@@ -1119,9 +1210,9 @@ kubectl apply -f https://raw.githubusercontent.com/grycap/oscar/master/deploy/ya
 echo -e "\n[*] Deploying OSCAR ..."
 helm repo add --force-update grycap https://grycap.github.io/helm-charts/
 if [ $(echo $use_knative | tr '[:upper:]' '[:lower:]') == "y" ]; then 
-    helm install --namespace=oscar oscar grycap/oscar $OSCAR_EXPOSURE_HELM_ARGS --set httproute.host="$OSCAR_HOST" --set authPass="$OSCAR_PASSWORD" --set service.type=ClusterIP --set volume.storageClassName=nfs --set minIO.endpoint=http://minio.minio:9000 --set minIO.TLSVerify=false --set minIO.accessKey=minio --set minIO.secretKey="$MINIO_PASSWORD" --set serverlessBackend=knative --set resourceManager.enable=true --set kueue.enable="$ENABLE_KUEUE" $OSCAR_HELM_IMAGE_OVERRIDES
+    helm install --namespace=oscar oscar grycap/oscar $OSCAR_EXPOSURE_HELM_ARGS --set httproute.host="$OSCAR_HOST" --set authPass="$OSCAR_PASSWORD" --set service.type=ClusterIP --set volume.storageClassName=nfs --set minIO.object_storage_type="$STORAGE_BACKEND" --set minIO.endpoint="http://$STORAGE_ENDPOINT_HOST:$HOST_MINIO_API_PORT"  --set minIO.TLSVerify=false --set minIO.accessKey=$STORAGE_ACCESS_KEY --set minIO.secretKey="$MINIO_PASSWORD" --set minIO.quota.enabled="$ENABLE_MINIO_QUOTAS" --set serverlessBackend=knative --set resourceManager.enable=true --set kueue.enable="$ENABLE_KUEUE" $OSCAR_HELM_IMAGE_OVERRIDES
 else
-    helm install --namespace=oscar oscar grycap/oscar $OSCAR_EXPOSURE_HELM_ARGS --set httproute.host="$OSCAR_HOST" --set authPass="$OSCAR_PASSWORD" --set service.type=ClusterIP --set volume.storageClassName=nfs --set minIO.endpoint=http://minio.minio:9000 --set minIO.TLSVerify=false --set minIO.accessKey=minio --set minIO.secretKey="$MINIO_PASSWORD" --set resourceManager.enable=true --set kueue.enable="$ENABLE_KUEUE" $OSCAR_HELM_IMAGE_OVERRIDES
+    helm install --namespace=oscar oscar grycap/oscar $OSCAR_EXPOSURE_HELM_ARGS --set httproute.host="$OSCAR_HOST" --set authPass="$OSCAR_PASSWORD" --set service.type=ClusterIP --set volume.storageClassName=nfs --set minIO.object_storage_type="$STORAGE_BACKEND" --set minIO.endpoint="http://$STORAGE_ENDPOINT_HOST:$HOST_MINIO_API_PORT" --set minIO.TLSVerify=false --set minIO.accessKey=$STORAGE_ACCESS_KEY --set minIO.secretKey="$MINIO_PASSWORD" --set minIO.quota.enabled="$ENABLE_MINIO_QUOTAS" --set resourceManager.enable=true --set kueue.enable="$ENABLE_KUEUE" $OSCAR_HELM_IMAGE_OVERRIDES
 fi
 
 if [ -n "$OSCAR_POST_DEPLOYMENT_IMAGE" ]; then
@@ -1187,6 +1278,11 @@ if $USE_DNS_WILDCARDS ; then
     kubectl set env deployment/oscar -n oscar EXPOSED_SERVICES_USE_SUBDOMAIN_ROUTE="true"
 fi
 
+if [ "$OSCAR_IMAGE_BRANCH" == "devel" ]; then
+    echo -e "\n[*] Apply devel RBAC rules ..."
+    kubectl apply --server-side --force-conflicts -f "$SCRIPT_DIR/yaml/oscar-rbac.yaml"
+fi
+
 #Wait for OSCAR deployment
 checkOSCARDeploy
  
@@ -1211,10 +1307,11 @@ echo "  - MinIO API NodePort/host port: $HOST_MINIO_API_PORT ($minio_api_url)"
 echo "  - MinIO console NodePort/host port: $HOST_MINIO_CONSOLE_PORT ($minio_console_url)"
 echo "  - MinIO bucket quotas enabled: $ENABLE_MINIO_QUOTAS"
 echo "  - Gateway controller: $GATEWAY_CONTROLLER"
+echo "  - Storage backend: $STORAGE_BACKEND"
 echo "  - KServe enabled: $ENABLE_KSERVE"
 echo "  - OSCAR image branch: $OSCAR_IMAGE_BRANCH"
 echo "  - OSCAR credentials: username='oscar', password='$OSCAR_PASSWORD'"
-echo "  - MinIO credentials: username='minio', password='$MINIO_PASSWORD'"
+echo "  - MinIO credentials: username=$STORAGE_ACCESS_KEY, password='$MINIO_PASSWORD'"
 if [ $(echo $local_reg | tr '[:upper:]' '[:lower:]') == "y" ]; then
     echo "  - Local registry: ${reg_name} (port ${reg_port}, ${registry_status})"
 else

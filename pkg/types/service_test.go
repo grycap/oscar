@@ -19,6 +19,7 @@ package types
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/barkimedes/go-deepcopy"
@@ -38,7 +39,6 @@ var (
 		Name:      "testname",
 		ClusterID: "testcluster",
 		Image:     "testimage",
-		Alpine:    false,
 		Memory:    "1Gi",
 		CPU:       "1.0",
 		Federation: &Federation{
@@ -176,6 +176,179 @@ func TestGetObjectStorageWebhookARN(t *testing.T) {
 	}
 }
 
+func TestServiceValidateUpdate(t *testing.T) {
+	validInference := func() *ModelServing {
+		return &ModelServing{Spec: &KserveInference{
+			ModelFormat: "onnx",
+			Source:      "s3://model",
+			APIVersion:  "v1",
+		}}
+	}
+	validService := func() *Service {
+		return &Service{
+			Name:           "svc",
+			CPU:            "0.2",
+			Visibility:     PRIVATE,
+			IsolationLevel: IsolationLevelService,
+			Image:          "example/image",
+		}
+	}
+
+	tests := []struct {
+		name        string
+		newService  func() *Service
+		oldService  func() *Service
+		wantErrText string
+	}{
+		{
+			name: "service name cannot change",
+			newService: func() *Service {
+				service := validService()
+				service.Name = "changed"
+				return service
+			},
+			oldService:  validService,
+			wantErrText: "service name cannot be changed",
+		},
+		{
+			name: "invalid new service",
+			newService: func() *Service {
+				service := validService()
+				service.Image = ""
+				return service
+			},
+			oldService:  validService,
+			wantErrText: "invalid new service definition: service Image is required",
+		},
+		{
+			name: "cannot convert a regular service to ModelServing",
+			newService: func() *Service {
+				service := validService()
+				service.ModelServing = validInference()
+				return service
+			},
+			oldService:  validService,
+			wantErrText: "cannot change service type between ModelServing and non-ModelServing",
+		},
+		{
+			name: "cannot change ModelServing type",
+			newService: func() *Service {
+				service := validService()
+				service.ModelServing = &ModelServing{Spec: &KserveLLMInference{Source: "hf://model"}}
+				return service
+			},
+			oldService: func() *Service {
+				service := validService()
+				service.ModelServing = validInference()
+				return service
+			},
+			wantErrText: `cannot change ModelServing service type from "inference" to "llm_inference"`,
+		},
+		{
+			name: "valid ModelServing update",
+			newService: func() *Service {
+				service := validService()
+				service.ModelServing = validInference()
+				return service
+			},
+			oldService: func() *Service {
+				service := validService()
+				service.ModelServing = validInference()
+				return service
+			},
+		},
+		{
+			name:       "valid regular service update",
+			newService: validService,
+			oldService: validService,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := tt.newService().ValidateUpdate(tt.oldService())
+			if tt.wantErrText == "" {
+				if err != nil {
+					t.Fatalf("ValidateUpdate() error = %v, want nil", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tt.wantErrText) {
+				t.Fatalf("ValidateUpdate() error = %v, want text %q", err, tt.wantErrText)
+			}
+		})
+	}
+}
+
+func TestServiceValidateStorageIO(t *testing.T) {
+	validService := func() Service {
+		return Service{
+			CPU:            DefaultServiceCPU,
+			Visibility:     PRIVATE,
+			IsolationLevel: IsolationLevelService,
+			Image:          "example/image",
+		}
+	}
+
+	validStorage := StorageIOConfig{
+		Provider:        "minio.default",
+		Path:            "bucket/path",
+		LifecyclePolicy: VolumeLifecycleDelete,
+	}
+
+	tests := []struct {
+		name        string
+		configure   func(*Service)
+		wantErrText string
+	}{
+		{
+			name: "valid input and output",
+			configure: func(service *Service) {
+				service.Input = []StorageIOConfig{validStorage}
+				service.Output = []StorageIOConfig{validStorage}
+			},
+		},
+		{
+			name: "invalid input",
+			configure: func(service *Service) {
+				service.Input = []StorageIOConfig{{
+					Path:            "bucket/path",
+					LifecyclePolicy: VolumeLifecycleDelete,
+				}}
+			},
+			wantErrText: "invalid input configuration: storage provider is required",
+		},
+		{
+			name: "invalid output",
+			configure: func(service *Service) {
+				service.Output = []StorageIOConfig{{
+					Provider:        "minio.default",
+					LifecyclePolicy: VolumeLifecycleDelete,
+				}}
+			},
+			wantErrText: "invalid output configuration: storage path is required",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			service := validService()
+			tt.configure(&service)
+
+			err := service.Validate()
+			if tt.wantErrText == "" {
+				if err != nil {
+					t.Fatalf("Validate() error = %v, want nil", err)
+				}
+				return
+			}
+			if err == nil || err.Error() != tt.wantErrText {
+				t.Fatalf("Validate() error = %v, want %q", err, tt.wantErrText)
+			}
+		})
+	}
+}
+
 func TestGetSupervisorPath(t *testing.T) {
 	// Deep copy the testService
 	copy, err := deepcopy.Anything(testService)
@@ -185,7 +358,6 @@ func TestGetSupervisorPath(t *testing.T) {
 	svc := copy.(Service)
 
 	expectedDefault := fmt.Sprintf("%s/%s", VolumePath, SupervisorName)
-	expectedAlpine := fmt.Sprintf("%s/%s/%s", VolumePath, AlpineDirectory, SupervisorName)
 
 	path := svc.GetSupervisorPath()
 
@@ -193,14 +365,6 @@ func TestGetSupervisorPath(t *testing.T) {
 		t.Errorf("invalid supervisor path. Expected: %s, got: %s", expectedDefault, path)
 	}
 
-	// Set Alpine to true and test it
-	svc.Alpine = true
-
-	path = svc.GetSupervisorPath()
-
-	if path != expectedAlpine {
-		t.Errorf("invalid supervisor path. Expected: %s, got: %s", expectedAlpine, path)
-	}
 }
 
 func TestConvertEnvVars(t *testing.T) {
@@ -260,7 +424,6 @@ federation:
       Authorization: Bearer testtoken
 log_level: ""
 image: testimage
-alpine: false
 token: ""
 file_stage_in: false
 input: []
@@ -410,6 +573,66 @@ func TestToPodSpec(t *testing.T) {
 
 			}
 		})
+	}
+}
+
+func TestAddWatchdogEnvVarsRejectsDuplicateReservedVar(t *testing.T) {
+	podSpec := &v1.PodSpec{
+		Containers: []v1.Container{{
+			Name: ContainerName,
+			Env: []v1.EnvVar{{
+				Name:  WatchdogProcess,
+				Value: "custom-fprocess",
+			}},
+		}},
+	}
+
+	err := addWatchdogEnvVars(podSpec, &Config{}, &Service{Name: "demo"})
+	if err == nil {
+		t.Fatal("expected duplicate watchdog env var to be rejected")
+	}
+	if !strings.Contains(err.Error(), WatchdogProcess) {
+		t.Fatalf("expected error to mention %q, got %q", WatchdogProcess, err.Error())
+	}
+}
+
+func TestAddServiceMetadataEnvVarsRejectsDuplicateReservedVar(t *testing.T) {
+	podSpec := &v1.PodSpec{
+		Containers: []v1.Container{{
+			Name: ContainerName,
+			Env: []v1.EnvVar{{
+				Name:  OscarServiceNameEnvVar,
+				Value: "conflict",
+			}},
+		}},
+	}
+
+	err := addServiceMetadataEnvVars(podSpec, &Service{Name: "demo", Token: "token"}, &Config{})
+	if err == nil {
+		t.Fatal("expected duplicate service metadata env var to be rejected")
+	}
+	if !strings.Contains(err.Error(), OscarServiceNameEnvVar) {
+		t.Fatalf("expected error to mention %q, got %q", OscarServiceNameEnvVar, err.Error())
+	}
+}
+
+func TestToPodSpecRejectsDuplicateReservedEnvVars(t *testing.T) {
+	copy, err := deepcopy.Anything(testService)
+	if err != nil {
+		t.Fatalf("unable to deep copy test service: %v", err)
+	}
+	svc := copy.(Service)
+	svc.Token = "test-token"
+	svc.Environment.Vars = map[string]string{
+		OscarServiceNameEnvVar: "duplicate-name",
+	}
+
+	_, err = svc.ToPodSpec(&testConfig)
+	if err == nil {
+		t.Fatal("expected ToPodSpec to reject duplicated reserved env vars")
+	}
+	if !strings.Contains(err.Error(), OscarServiceNameEnvVar) {
+		t.Fatalf("expected error to mention %q, got %q", OscarServiceNameEnvVar, err.Error())
 	}
 }
 
@@ -852,5 +1075,28 @@ func TestServiceHideSensitiveInfoIfNotOwner(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestNativeHTTPPodSpec(t *testing.T) {
+	service := testService
+	service.Synchronous.Mode = SynchronousHTTP
+	revision, err := service.ToKnativePodSpec(&testConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := revision.Containers[0]
+	if len(app.Command) != 0 || len(app.Args) != 0 || len(revision.Volumes) != 0 {
+		t.Fatal("HTTP revision must use the image command without supervisor volumes")
+	}
+	if _, ok := envVarsToMap(app.Env)[WatchdogProcess]; ok {
+		t.Fatal("HTTP revision should not configure a watchdog process")
+	}
+	job, err := service.ToPodSpec(&testConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(job.Containers[0].Command) == 0 || envVarsToMap(job.Containers[0].Env)[WatchdogProcess] == "" {
+		t.Fatal("asynchronous jobs must still use the supervisor")
 	}
 }
