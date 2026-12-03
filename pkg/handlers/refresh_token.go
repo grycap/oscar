@@ -47,13 +47,13 @@ func createRefreshTokenSecret(service *types.Service, namespace string, refreshT
 	}
 
 	secretName := utils.RefreshTokenSecretName(service.Name)
-	if utils.SecretExists(secretName, namespace, kubeClientset) {
+	if utils.SecretExists(secretName, namespace, kubeClientset, nil) {
 		return fmt.Errorf("refresh-token secret already exists")
 	}
 
 	return utils.CreateSecret(secretName, namespace, map[string]string{
 		types.RefreshTokenSecretKey: refreshToken,
-	}, kubeClientset)
+	}, kubeClientset, nil)
 }
 
 func upsertRefreshTokenSecret(service *types.Service, namespace string, refreshToken string, kubeClientset kubernetes.Interface) error {
@@ -62,15 +62,15 @@ func upsertRefreshTokenSecret(service *types.Service, namespace string, refreshT
 	}
 
 	secretName := utils.RefreshTokenSecretName(service.Name)
-	if utils.SecretExists(secretName, namespace, kubeClientset) {
+	if utils.SecretExists(secretName, namespace, kubeClientset, nil) {
 		return utils.UpdateSecretData(secretName, namespace, map[string]string{
 			types.RefreshTokenSecretKey: refreshToken,
-		}, kubeClientset)
+		}, kubeClientset, nil)
 	}
 
 	return utils.CreateSecret(secretName, namespace, map[string]string{
 		types.RefreshTokenSecretKey: refreshToken,
-	}, kubeClientset)
+	}, kubeClientset, nil)
 }
 
 func readRefreshTokenSecretValue(serviceName string, namespace string, kubeClientset kubernetes.Interface) (string, error) {

@@ -13,15 +13,15 @@ func TestSecretCRUD(t *testing.T) {
 	namespace := "oscar-svc"
 	data := map[string]string{"api-key": "value"}
 
-	if err := CreateSecret("test-secret", namespace, data, client); err != nil {
+	if err := CreateSecret("test-secret", namespace, data, client, nil); err != nil {
 		t.Fatalf("CreateSecret error: %v", err)
 	}
-	if !SecretExists("test-secret", namespace, client) {
+	if !SecretExists("test-secret", namespace, client, nil) {
 		t.Fatalf("expected secret to exist after creation")
 	}
 
 	updated := map[string]string{"api-key": "updated"}
-	if err := UpdateSecretData("test-secret", namespace, updated, client); err != nil {
+	if err := UpdateSecretData("test-secret", namespace, updated, client, nil); err != nil {
 		t.Fatalf("UpdateSecretData error: %v", err)
 	}
 
@@ -32,7 +32,7 @@ func TestSecretCRUD(t *testing.T) {
 	if err := DeleteSecret("test-secret", namespace, client); err != nil {
 		t.Fatalf("DeleteSecret error: %v", err)
 	}
-	if SecretExists("test-secret", namespace, client) {
+	if SecretExists("test-secret", namespace, client, nil) {
 		t.Fatalf("expected secret to be removed")
 	}
 }
@@ -50,11 +50,11 @@ func TestMergeSecretData(t *testing.T) {
 		t.Fatalf("seed secret error: %v", err)
 	}
 
-	if err := MergeSecretData("merge-secret", namespace, map[string]string{"key2": "value2"}, client); err != nil {
+	if err := MergeSecretData("merge-secret", namespace, map[string]string{"key2": "value2"}, client, nil); err != nil {
 		t.Fatalf("MergeSecretData error: %v", err)
 	}
 
-	secret, err := GetSecret("merge-secret", namespace, client)
+	secret, err := GetSecret("merge-secret", namespace, client, nil)
 	if err != nil {
 		t.Fatalf("GetSecret error: %v", err)
 	}
@@ -70,17 +70,17 @@ func TestMergeSecretDataCreatesSecret(t *testing.T) {
 	client := fake.NewSimpleClientset()
 	namespace := "oscar-svc"
 
-	if err := MergeSecretData("new-secret", namespace, map[string]string{"key1": "value1"}, client); err != nil {
+	if err := MergeSecretData("new-secret", namespace, map[string]string{"key1": "value1"}, client, nil); err != nil {
 		t.Fatalf("MergeSecretData error: %v", err)
 	}
-	if !SecretExists("new-secret", namespace, client) {
+	if !SecretExists("new-secret", namespace, client, nil) {
 		t.Fatalf("expected secret to be created")
 	}
 }
 
 func TestGetSecretNotFound(t *testing.T) {
 	client := fake.NewSimpleClientset()
-	_, err := GetSecret("missing", "oscar-svc", client)
+	_, err := GetSecret("missing", "oscar-svc", client, nil)
 	if err == nil {
 		t.Fatalf("expected error for missing secret")
 	}

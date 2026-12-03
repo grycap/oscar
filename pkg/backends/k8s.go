@@ -328,7 +328,7 @@ func (k *KubeBackend) DeleteService(service types.Service) error {
 		log.Printf("Error deleting managed volume for service \"%s\": %v\n", name, err)
 	}
 
-	if utils.SecretExists(name, namespace, k.kubeClientset) {
+	if utils.SecretExists(name, namespace, k.kubeClientset, nil) {
 		secretsErr := utils.DeleteSecret(name, namespace, k.kubeClientset)
 		if secretsErr != nil {
 			log.Printf("Error deleting asociated secret: %v", secretsErr)

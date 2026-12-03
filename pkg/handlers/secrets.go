@@ -51,7 +51,8 @@ func MakeGetSecretsHandler(back types.ServerlessBackend, kubeClientset kubernete
 		}
 
 		namespace := utils.BuildUserNamespace(cfg, uid)
-		secret, err := utils.GetSecret(auth.FormatUID(uid), namespace, kubeClientset)
+		secretName := utils.SecretUserName(cfg, uid)
+		secret, err := utils.GetSecret(secretName, namespace, kubeClientset, nil)
 
 		if err != nil {
 			if apierrors.IsNotFound(err) {
@@ -122,7 +123,13 @@ func MakeUpdateSecretsHandler(back types.ServerlessBackend, kubeClientset kubern
 			}
 		}
 		namespace := utils.BuildUserNamespace(cfg, uid)
-		if err := utils.MergeSecretData(auth.FormatUID(uid), namespace, req, kubeClientset); err != nil {
+		secretName := utils.SecretUserName(cfg, uid)
+		if err := utils.MergeSecretData(secretName, namespace, req, kubeClientset, map[string]string{
+			types.ServiceLabelKey:    secretName,
+			types.OwnerUserLabelKey:  uid,
+			types.NamespaceLabelKey:  namespace,
+			types.SecretTypeLabelKey: types.IsolationLevelUser,
+		}); err != nil {
 			c.String(http.StatusInternalServerError, err.Error())
 			return
 		}
@@ -162,7 +169,7 @@ func getUIDFromRequest(c *gin.Context) (string, bool) {
 // @Security BasicAuth
 // @Security BearerAuth
 // @Router /system/services/{serviceName}/secrets [get]
-func MakeGetServiceSecretHandler(back types.ServerlessBackend, kubeClientset kubernetes.Interface, cfg *types.Config) gin.HandlerFunc {
+/*func MakeGetServiceSecretHandler(back types.ServerlessBackend, kubeClientset kubernetes.Interface, cfg *types.Config) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		serviceName, ok := validateServiceName(c, c.Param("serviceName"))
 
@@ -209,7 +216,7 @@ func MakeGetServiceSecretHandler(back types.ServerlessBackend, kubeClientset kub
 
 		c.Status(http.StatusNotFound)
 	}
-}
+}*/
 
 // MakeUpdateServiceSecretHandler godoc
 // @Summary Update service secrets
@@ -227,7 +234,7 @@ func MakeGetServiceSecretHandler(back types.ServerlessBackend, kubeClientset kub
 // @Security BasicAuth
 // @Security BearerAuth
 // @Router /system/services/{serviceName}/secrets [put]
-func MakeUpdateServiceSecretHandler(back types.ServerlessBackend, kubeClientset kubernetes.Interface, cfg *types.Config) gin.HandlerFunc {
+/*func MakeUpdateServiceSecretHandler(back types.ServerlessBackend, kubeClientset kubernetes.Interface, cfg *types.Config) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		serviceName, ok := validateServiceName(c, c.Param("serviceName"))
 		if !ok {
@@ -274,7 +281,7 @@ func MakeUpdateServiceSecretHandler(back types.ServerlessBackend, kubeClientset 
 
 		c.Status(http.StatusNoContent)
 	}
-}
+}*/
 
 // updateServiceConfigMapSecrets adds the given secret keys to the service FDL
 // stored in the service configMap, keeping the existing keys and using empty
@@ -307,7 +314,7 @@ func updateServiceConfigMapSecrets(serviceName string, namespace string, secretK
 }
 
 func readServiceSecretData(secretName string, namespace string, kubeClientset kubernetes.Interface) (map[string]string, error) {
-	secret, err := utils.GetSecret(secretName, namespace, kubeClientset)
+	secret, err := utils.GetSecret(secretName, namespace, kubeClientset, nil)
 	if err != nil {
 		return nil, err
 	}

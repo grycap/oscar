@@ -201,7 +201,7 @@ func (kn *KnativeBackend) CreateService(service types.Service) error {
 				if delErr := deleteServiceConfigMap(service.Name, namespace, kn.kubeClientset); delErr != nil {
 					log.Println(delErr.Error())
 				}
-				if utils.SecretExists(service.Name, namespace, kn.kubeClientset) {
+				if utils.SecretExists(service.Name, namespace, kn.kubeClientset, nil) {
 					secretsErr := utils.DeleteSecret(service.Name, namespace, kn.kubeClientset)
 					if secretsErr != nil {
 						log.Printf("Error deleting associated secret: %v", secretsErr)
@@ -398,7 +398,7 @@ func (kn *KnativeBackend) DeleteService(service types.Service) error {
 		log.Printf("Error deleting managed volume for service \"%s\": %v\n", name, err)
 	}
 
-	if utils.SecretExists(name, namespace, kn.kubeClientset) {
+	if utils.SecretExists(name, namespace, kn.kubeClientset, nil) {
 		secretsErr := utils.DeleteSecret(name, namespace, kn.kubeClientset)
 		if secretsErr != nil {
 			log.Printf("Error deleting asociated secret: %v", secretsErr)
@@ -503,7 +503,7 @@ func (kn *KnativeBackend) createKNServiceDefinition(service *types.Service, name
 		},
 	}
 	// Add secrets as environment variables if defined
-	if utils.SecretExists(service.Name, namespace, kn.GetKubeClientset()) {
+	if utils.SecretExists(service.Name, namespace, kn.GetKubeClientset(), nil) {
 		podSpec.Containers[0].EnvFrom = []v1.EnvFromSource{
 			{
 				SecretRef: &v1.SecretEnvSource{

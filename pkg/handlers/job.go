@@ -192,7 +192,7 @@ func MakeJobHandler(cfg *types.Config, backendQuota types.QuotaBackend, back typ
 			}
 		}
 		// Add secrets as environment variables if defined
-		if utils.SecretExists(service.Name, serviceNamespace, back.GetKubeClientset()) {
+		if utils.SecretExists(service.Name, serviceNamespace, back.GetKubeClientset(), nil) {
 			podSpec.Containers[0].EnvFrom = []v1.EnvFromSource{
 				{
 					SecretRef: &v1.SecretEnvSource{
@@ -744,10 +744,10 @@ func upsertMinIOProviderSecret(kubeClientset kubernetes.Interface, namespace str
 		MinIOSecretKeyName:   minioProvider.AccessKey,
 		MinIOSecretValueName: minioProvider.SecretKey,
 	}
-	if utils.SecretExists(secretName, namespace, kubeClientset) {
-		return utils.UpdateSecretData(secretName, namespace, secretData, kubeClientset)
+	if utils.SecretExists(secretName, namespace, kubeClientset, nil) {
+		return utils.UpdateSecretData(secretName, namespace, secretData, kubeClientset, nil)
 	}
-	return utils.CreateSecret(secretName, namespace, secretData, kubeClientset)
+	return utils.CreateSecret(secretName, namespace, secretData, kubeClientset, nil)
 }
 
 func ensureMinIOSecret(kubeClientset kubernetes.Interface, uid, namespace string) error {

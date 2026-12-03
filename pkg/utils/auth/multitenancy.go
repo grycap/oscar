@@ -125,7 +125,7 @@ func (mc *MultitenancyConfig) CreateSecretForOIDC(uid string, sk string) error {
 		AccessKey: uid,
 		SecretKey: sk,
 	}
-	err := utils.CreateSecret(FormatUID(uid), ServicesNamespace, secretData, mc.kubeClientset)
+	err := utils.CreateSecret(FormatUID(uid), ServicesNamespace, secretData, mc.kubeClientset, nil)
 	if err != nil {
 		return err
 	}

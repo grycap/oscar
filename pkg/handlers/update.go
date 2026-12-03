@@ -385,7 +385,7 @@ func MakeUpdateHandler(cfg *types.Config, back types.ServerlessBackend) gin.Hand
 		refreshToken := extractRefreshTokenSecret(&newService)
 		if newService.HasFederationMembers() {
 			refreshTokenSecretName := utils.RefreshTokenSecretName(newService.Name)
-			if refreshToken == "" && !utils.SecretExists(refreshTokenSecretName, serviceNamespace, back.GetKubeClientset()) {
+			if refreshToken == "" && !utils.SecretExists(refreshTokenSecretName, serviceNamespace, back.GetKubeClientset(), nil) {
 				c.String(http.StatusBadRequest, "refresh_token secret is required for federated services")
 				return
 			}
@@ -409,14 +409,15 @@ func MakeUpdateHandler(cfg *types.Config, back types.ServerlessBackend) gin.Hand
 
 		// Update service secret data or create it
 		if len(newService.Environment.Secrets) > 0 {
-			if utils.SecretExists(newService.Name, serviceNamespace, back.GetKubeClientset()) {
-				secretsErr := utils.UpdateSecretData(newService.Name, serviceNamespace, newService.Environment.Secrets, back.GetKubeClientset())
+			utils.SecretDetectedPattern(newService.Environment.Secrets, cfg, uid, back.GetKubeClientset(), nil)
+			if utils.SecretExists(newService.Name, serviceNamespace, back.GetKubeClientset(), nil) {
+				secretsErr := utils.UpdateSecretData(newService.Name, serviceNamespace, newService.Environment.Secrets, back.GetKubeClientset(), nil)
 				if secretsErr != nil {
 					c.String(http.StatusInternalServerError, "error updating asociated secret: %v", secretsErr)
 					return
 				}
 			} else {
-				secretsErr := utils.CreateSecret(newService.Name, serviceNamespace, newService.Environment.Secrets, back.GetKubeClientset())
+				secretsErr := utils.CreateSecret(newService.Name, serviceNamespace, newService.Environment.Secrets, back.GetKubeClientset(), nil)
 				if secretsErr != nil {
 					c.String(http.StatusInternalServerError, "error adding asociated secret: %v", secretsErr)
 					return
