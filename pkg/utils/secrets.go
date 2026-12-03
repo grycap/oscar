@@ -63,7 +63,7 @@ func DeleteSecret(secretName string, namespace string, kubeClientset kubernetes.
 }
 
 func SecretExists(name string, namespace string, kubeClientset kubernetes.Interface, labels map[string]string) bool {
-	if labels != nil && len(labels) > 0 {
+	if len(labels) > 0 {
 		// If labels are provided, check if a secret with the given name and labels exists
 		secrets, err := kubeClientset.CoreV1().Secrets(namespace).List(context.TODO(), metav1.ListOptions{
 			LabelSelector: labelsv1.Set(labels).AsSelector().String(),
@@ -123,9 +123,9 @@ func getPodSecretSpec(secretName string, secretData map[string]string, namespace
 		StringData: secretData,
 	}
 	if len(labels) > 0 {
-		secretDef.ObjectMeta.Labels = make(map[string]string)
+		secretDef.Labels = make(map[string]string)
 		for k, v := range labels {
-			secretDef.ObjectMeta.Labels[k] = v
+			secretDef.Labels[k] = v
 
 		}
 	}
@@ -189,8 +189,8 @@ func SecretDetectedPattern(secrets map[string]string, cfg *types.Config, uid str
 	for key, value := range secrets {
 		fmt.Println("key: ", key, "value: ", value)
 		if strings.Contains(value, "{{") && strings.Contains(value, "}}") {
-			value1 := strings.Replace(value, "{{", "", -1)
-			valueParse := strings.Replace(value1, "}}", "", -1)
+			value1 := strings.ReplaceAll(value, "{{", "")
+			valueParse := strings.ReplaceAll(value1, "}}", "")
 			log.Printf("Potential secret pattern detected in key: %s", key)
 			valueSplit := strings.SplitN(valueParse, ".", 2)
 			if valueSplit[0] == "oscar" {
