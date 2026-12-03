@@ -459,6 +459,10 @@ func validateServiceUpdate(oldService, newService *types.Service, cfg *types.Con
 		return err
 	}
 
+	if err := newService.ValidateInferenceMesh(cfg); err != nil {
+		return err
+	}
+
 	if err := validateServiceMountOptions(newService); err != nil {
 		return err
 	}

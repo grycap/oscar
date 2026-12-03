@@ -32,3 +32,8 @@ respond with `403 Forbidden` and a machine-readable JSON body:
 ```
 
 !!swagger swagger.yaml!!
+
+The experimental [inference mesh](inference-mesh.md) adds opt-in `mesh` and
+`keda` fields under `model_serving.llm_inference` to service creation/update
+JSON. `INFERENCE_MESH_ENABLE` is an operator environment flag, disabled by
+default. Existing service and federation endpoints are reused.

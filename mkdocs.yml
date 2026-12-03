@@ -56,6 +56,7 @@ nav:
   - faq.md
 
 - Advanced Features:   
+  - Experimental inference mesh: inference-mesh.md
   - MinIO bucket replication: minio-bucket-replication.md
   - Mount external volumes: mount.md
   - Additional configuration: additional-config.md

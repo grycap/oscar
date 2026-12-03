@@ -1063,6 +1063,10 @@ func validateServiceCreation(service *types.Service, cfg *types.Config) error {
 		return err
 	}
 
+	if err := service.ValidateInferenceMesh(cfg); err != nil {
+		return err
+	}
+
 	if err := validateServiceMountOptions(service); err != nil {
 		return err
 	}

@@ -33,8 +33,10 @@ package main
 
 import (
 	"fmt"
+	"github.com/grycap/oscar/v4/pkg/inferencemesh"
 	"log"
 	"net/http"
+	"os"
 
 	"github.com/gin-gonic/gin"
 	"github.com/grycap/oscar/v4/pkg/backends"
@@ -48,6 +50,13 @@ import (
 )
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "inference-mesh" {
+		if len(os.Args) != 3 {
+			log.Fatal("usage: oscar inference-mesh CONFIG.json")
+		}
+		log.Fatal(inferencemesh.RunFile(os.Args[2]))
+		return
+	}
 	// Read configuration from the environment
 	cfg, err := types.ReadConfig()
 	if err != nil {
@@ -74,6 +83,9 @@ func main() {
 
 	// Create the ServerlessBackend
 	back := backends.MakeServerlessBackend(kubeClientset, kubeConfig, cfg)
+
+	// Reconcile opted-in routers, including removal when the feature is disabled.
+	go backends.StartInferenceMeshReconciler(back, cfg)
 
 	// Start OpenFaaS Scaler
 	/*if cfg.ServerlessBackend == "openfaas" && cfg.OpenfaasScalerEnable {

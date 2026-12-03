@@ -127,6 +127,11 @@ func (kn *KnativeBackend) CreateService(service types.Service) error {
 	if namespace == "" {
 		namespace = kn.config.ServicesNamespace
 	}
+	service.Namespace = namespace
+	if err := service.ValidateInferenceMesh(kn.config); err != nil {
+		return err
+	}
+
 	// Check if there is some user defined settings for OSCAR
 	err := checkAdditionalConfig(ConfigMapNameOSCAR, kn.config.ServicesNamespace, service, kn.config, kn.kubeClientset)
 	if err != nil {
@@ -200,6 +205,15 @@ func (kn *KnativeBackend) CreateService(service types.Service) error {
 			}
 		}
 	}
+	if service.HasInferenceMesh() {
+		if err := types.ReconcileInferenceMesh(&service, kn.config); err != nil {
+			if cleanupErr := kn.DeleteService(service); cleanupErr != nil {
+				return fmt.Errorf("inference mesh: %v; cleanup: %w", err, cleanupErr)
+			}
+			return err
+		}
+	}
+
 	//Create deaamonset to cache the service image on all the nodes
 	if service.ImagePrefetch {
 		err = imagepuller.CreateDaemonset(kn.config, service, namespace, kn.kubeClientset)
@@ -244,6 +258,11 @@ func (kn *KnativeBackend) UpdateService(service types.Service) error {
 	if namespace == "" {
 		namespace = kn.config.ServicesNamespace
 	}
+	service.Namespace = namespace
+	if err := service.ValidateInferenceMesh(kn.config); err != nil {
+		return err
+	}
+
 	// Check if there is some user defined settings for OSCAR
 	if err := checkAdditionalConfig(ConfigMapNameOSCAR, kn.config.ServicesNamespace, service, kn.config, kn.kubeClientset); err != nil {
 		return err
@@ -280,6 +299,9 @@ func (kn *KnativeBackend) UpdateService(service types.Service) error {
 			}
 			// The Kserve service set an OwnerReference to the Knative service, so if the Knative service is deleted the KServe InferenceService will be automatically deleted by Kubernetes garbage collection
 			updateErr := service.ModelServing.UpdateModelServingService(&service, oldService, namespace)
+			if updateErr == nil && (service.HasInferenceMesh() || oldService.HasInferenceMesh()) {
+				updateErr = types.ReconcileInferenceMesh(&service, kn.config)
+			}
 			if updateErr != nil {
 				log.Printf("Error updating ModelServing service: %v", updateErr)
 				// Restore the old configMap
@@ -346,6 +368,14 @@ func (kn *KnativeBackend) DeleteService(service types.Service) error {
 	namespace := service.Namespace
 	if namespace == "" {
 		namespace = kn.config.ServicesNamespace
+	}
+	if service.HasInferenceMesh() {
+		service.Namespace = namespace
+		disabled := *kn.config
+		disabled.InferenceMeshEnable = false
+		if err := types.ReconcileInferenceMesh(&service, &disabled); err != nil {
+			return fmt.Errorf("removing inference mesh: %w", err)
+		}
 	}
 	if err := kn.knClientset.ServingV1().Services(namespace).Delete(context.TODO(), name, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
 		return err

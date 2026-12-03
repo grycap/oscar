@@ -331,6 +331,10 @@ type KserveLLMInference struct {
 	// SetAuth parameter to set the authentication for the KServe InferenceService
 	// Optional. (default: true)
 	SetAuth bool `json:"set_auth"`
+	// Mesh opts this service into the manager-owned two-site inference router.
+	Mesh *InferenceMesh `json:"mesh,omitempty"`
+	// KEDA opts into KServe-owned scaling instead of fixed replicas.
+	KEDA *LLMKEDAScaling `json:"keda,omitempty"`
 }
 
 // UnmarshalJSON sets the defaults for omitted fields. Validation is done by Validate.
@@ -354,6 +358,14 @@ func (k *KserveLLMInference) UnmarshalJSON(data []byte) error {
 func (k KserveLLMInference) validate() error {
 	if strings.TrimSpace(k.Source) == "" {
 		return fmt.Errorf("model Source is required")
+	}
+	if k.KEDA != nil {
+		if k.MinScale < 1 || k.MaxScale < k.MinScale {
+			return fmt.Errorf("LLM KEDA requires 1 <= min_scale <= max_scale")
+		}
+		if err := k.KEDA.validate(); err != nil {
+			return err
+		}
 	}
 
 	return nil
@@ -745,7 +757,7 @@ func newKserveLLMInferenceServiceSpec(service *Service, owner *KserveServiceOwne
 		namespace = owner.Namespace
 	}
 
-	return &unstructured.Unstructured{Object: map[string]any{
+	obj := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": llmInferenceServiceGVR.Group + "/" + llmInferenceServiceGVR.Version,
 		"kind":       "LLMInferenceService",
 		"metadata": map[string]any{
@@ -764,7 +776,9 @@ func newKserveLLMInferenceServiceSpec(service *Service, owner *KserveServiceOwne
 				"containers": []any{container},
 			},
 		},
-	}}, nil
+	}}
+	applyLLMKEDAScaling(obj.Object["spec"].(map[string]any), llmInference)
+	return obj, nil
 }
 
 // updateKserveLLMInferenceServiceSpec updates the spec fields of an existing
@@ -813,6 +827,7 @@ func updateKserveLLMInferenceServiceSpec(service *Service, oldLLMIsvc *unstructu
 			"containers": []any{container},
 		},
 	}
+	applyLLMKEDAScaling(oldLLMIsvc.Object["spec"].(map[string]any), llmInference)
 	return oldLLMIsvc, nil
 }
 
@@ -1007,6 +1022,9 @@ func buildHTTPRouteSpec(service *Service, owner *KserveServiceOwner, cfg *Config
 	spec := map[string]any{
 		"rules": []any{rule},
 	}
+	if cfg.InferenceMeshEnable && service.HasInferenceMesh() {
+		spec["rules"] = append(meshHTTPRouteRules(service, cfg), rule)
+	}
 
 	if host != "" {
 		spec["hostnames"] = []any{host}
@@ -1020,7 +1038,7 @@ func buildHTTPRouteSpec(service *Service, owner *KserveServiceOwner, cfg *Config
 	}
 	spec["parentRefs"] = []any{parentRef}
 
-	return &unstructured.Unstructured{Object: map[string]any{
+	route := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "gateway.networking.k8s.io/v1",
 		"kind":       "HTTPRoute",
 		"metadata": map[string]any{
@@ -1030,6 +1048,10 @@ func buildHTTPRouteSpec(service *Service, owner *KserveServiceOwner, cfg *Config
 		},
 		"spec": spec,
 	}}
+	if cfg.InferenceMeshEnable && service.HasInferenceMesh() {
+		route.SetLabels(map[string]string{meshLabel: "true"})
+	}
+	return route
 }
 
 func createKserveResources(service *Service) (corev1.ResourceRequirements, error) {

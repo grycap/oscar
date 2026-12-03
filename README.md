@@ -21,6 +21,9 @@ Information on how to deploy an OSCAR cluster using the Infrastructure Manager c
 
 For more documentation visit https://docs.oscar.grycap.net/latest/
 
+An optional, experimental [two-site inference mesh](docs/inference-mesh.md)
+can be managed by OSCAR behind `INFERENCE_MESH_ENABLE` (disabled by default).
+
 > **_NOTE:_** If you detect inaccurate or unclear information on the documentation please report back to us either opening an issue or contacting us at products@grycap.upv.es
 
 ## Overview
