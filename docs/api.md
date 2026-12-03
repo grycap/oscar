@@ -41,9 +41,6 @@ redeploying the service:
   user's secret. The secrets are provided as a JSON object and the response is
   `204 No Content` on success.
 
-The reserved keys `refresh_token`, `accessKey`, `secretKey`, and `oidc_uid`
-cannot be modified through any of the PUT endpoints.
-
 ```bash
 # Get a secret of the current user
 curl -H "Authorization: Bearer YOUR_TOKEN" \
