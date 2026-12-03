@@ -164,7 +164,7 @@ func (kn *KnativeBackend) CreateService(service types.Service) error {
 				if delErr := deleteServiceConfigMap(service.Name, namespace, kn.kubeClientset); delErr != nil {
 					log.Println(delErr.Error())
 				}
-				if utils.SecretExists(service.Name, namespace, kn.kubeClientset) {
+				if utils.SecretExists(service.Name, namespace, kn.kubeClientset, nil) {
 					secretsErr := utils.DeleteSecret(service.Name, namespace, kn.kubeClientset)
 					if secretsErr != nil {
 						log.Printf("Error deleting associated secret: %v", secretsErr)
@@ -200,33 +200,6 @@ func (kn *KnativeBackend) CreateService(service types.Service) error {
 			}
 		}
 
-		// If the service is a KServe service, create the associated InferenceService
-		if isKserve {
-			// The Kserve service set an OwnerReference to the Knative service, so if the Knative service is deleted the KServe InferenceService will be automatically deleted by Kubernetes garbage collection
-			err := utils.CreateKserveService(&service, createdKnSvc, kn.config)
-			if err != nil {
-				if createdKnSvc != nil {
-					if knSvcDelErr := kn.knClientset.ServingV1().Services(createdKnSvc.Namespace).Delete(context.TODO(), createdKnSvc.Name, metav1.DeleteOptions{}); knSvcDelErr != nil {
-						log.Println(knSvcDelErr.Error())
-					}
-				} else {
-					if err := utils.DeleteKserveService(service.Name, namespace, service.Kserve.Type); err != nil {
-						log.Printf("Error deleting KServe service after creation failure: %v", err)
-					}
-				}
-
-				if delErr := deleteServiceConfigMap(service.Name, namespace, kn.kubeClientset); delErr != nil {
-					log.Println(delErr.Error())
-				}
-				if utils.SecretExists(service.Name, namespace, kn.kubeClientset, nil) {
-					secretsErr := utils.DeleteSecret(service.Name, namespace, kn.kubeClientset)
-					if secretsErr != nil {
-						log.Printf("Error deleting associated secret: %v", secretsErr)
-					}
-				}
-				return err
-			}
-		}
 	}
 	//Create deaamonset to cache the service image on all the nodes
 	if service.ImagePrefetch {
