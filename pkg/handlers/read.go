@@ -19,6 +19,7 @@ package handlers
 import (
 	"context"
 	"fmt"
+	"log"
 	"net/http"
 	"slices"
 	"strings"
@@ -26,6 +27,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/grycap/oscar/v4/pkg/backends/resources"
 	"github.com/grycap/oscar/v4/pkg/types"
+	"github.com/grycap/oscar/v4/pkg/utils"
 	"github.com/grycap/oscar/v4/pkg/utils/auth"
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/client-go/kubernetes"
@@ -85,6 +87,7 @@ func MakeReadHandler(back types.ServerlessBackend, kubeClientset kubernetes.Inte
 					return
 				}
 			}*/
+			addSecretsToServiceIfOwner(back, service, uid, kubeClientset)
 
 			switch service.Visibility {
 			case types.PUBLIC:
@@ -144,4 +147,24 @@ func setVolumeStatus(back types.ServerlessBackend, service *types.Service) {
 		return
 	}
 	service.VolumeStatus.Phase = volume.Status.Phase
+}
+
+func addSecretsToServiceIfOwner(back types.ServerlessBackend, service *types.Service, uid string, kubeClientset kubernetes.Interface) {
+	if uid != "" && uid == service.Owner && service.Environment.Secrets != nil && len(service.Environment.Secrets) >= 0 {
+		secret, err := utils.GetSecret(service.Name, service.Namespace, kubeClientset, nil)
+		if err != nil {
+			if errors.IsNotFound(err) {
+				log.Printf("secret %s/%s not found for service %s", service.Name, service.Namespace, service.Name)
+			} else {
+				log.Printf("error reading secrets for service %s/%s: %v", service.Namespace, service.Name, err)
+				return
+			}
+		} else {
+			values := make(map[string]string, len(secret.Data))
+			for k := range secret.Data {
+				values[k] = string(secret.Data[k])
+			}
+			service.Environment.Secrets = values
+		}
+	}
 }

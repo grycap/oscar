@@ -149,11 +149,22 @@ const (
 
 	DefaultOwner = "cluster_admin"
 
-	JobOwnerExecutionAnnotation = "oscar.grycap/job-owner"
-
-	OriginClusterAnnotation    = "oscar.grycap/origin-cluster"
-	OriginServiceAnnotation    = "oscar.grycap/origin-service"
-	FederationWorkerAnnotation = "oscar.grycap/federation-worker"
+	OriginClusterAnnotation                       = "oscar.grycap/origin-cluster"
+	OriginServiceAnnotation                       = "oscar.grycap/origin-service"
+	FederationWorkerAnnotation                    = "oscar.grycap/federation-worker"
+	prefixOscar                                   = "oscar.grycap"
+	OwnerUserLabelKey                             = prefixOscar + "/owner-user"
+	ServiceLabelKey                               = prefixOscar + "/service"
+	NamespaceLabelKey                             = prefixOscar + "/namespace"
+	SecretTypeLabelKey                            = prefixOscar + "/secret-type"
+	JobOwnerExecutionAnnotation                   = prefixOscar + "/job-owner"
+	managedVolumeNameLabel                        = prefixOscar + "/managed-volume-name"
+	managedVolumeCreatedByServiceLabel            = prefixOscar + "/managed-volume-created-by-service"
+	managedVolumeCreationModeLabel                = prefixOscar + "/managed-volume-creation-mode"
+	managedVolumeLifecyclePolicyLabel             = prefixOscar + "/managed-volume-lifecycle-policy"
+	managedVolumeLifecyclePolicyValue             = "managed"
+	managedVolumeLifecyclePolicySnapshot          = "snapshot"
+	managedVolumeLifecyclePolicySnapshotAndDelete = "snapshot-and-delete"
 
 	DefaultServiceCPU    = "0.2"
 	DefaultServiceMemory = "256Mi"

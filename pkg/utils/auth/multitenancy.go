@@ -33,6 +33,9 @@ import (
 
 const ServicesNamespace = "oscar-svc"
 const ServiceLabelLength = 8
+const AccessKey = "accessKey"
+const SecretKey = "secretKey"
+const OIDCUID = "oidc_uid"
 
 type MultitenancyConfig struct {
 	kubeClientset kubernetes.Interface
@@ -114,11 +117,11 @@ func (mc *MultitenancyConfig) CheckUsersInCache(uids []string) []string {
 
 func (mc *MultitenancyConfig) CreateSecretForOIDC(uid string, sk string) error {
 	secretData := map[string]string{
-		"oidc_uid":  uid,
-		"accessKey": uid,
-		"secretKey": sk,
+		OIDCUID:   uid,
+		AccessKey: uid,
+		SecretKey: sk,
 	}
-	err := utils.CreateSecret(FormatUID(uid), ServicesNamespace, secretData, mc.kubeClientset)
+	err := utils.CreateSecret(FormatUID(uid), ServicesNamespace, secretData, mc.kubeClientset, nil)
 	if err != nil {
 		return err
 	}
@@ -138,8 +141,8 @@ func (mc *MultitenancyConfig) GetUserCredentials(uid string) (string, string, er
 	}
 
 	encodedData := secret.Data
-	access_key := string(encodedData["accessKey"])
-	secret_key := string(encodedData["secretKey"])
+	access_key := string(encodedData[AccessKey])
+	secret_key := string(encodedData[SecretKey])
 
 	if access_key != "" && secret_key != "" {
 		return access_key, secret_key, nil

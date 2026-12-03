@@ -265,11 +265,24 @@ func MakeCreateHandler(cfg *types.Config, back types.ServerlessBackend) gin.Hand
 		utils.ApplyFederation(&service)
 
 		if len(service.Environment.Secrets) > 0 {
-			if utils.SecretExists(service.Name, service.Namespace, back.GetKubeClientset()) {
+			if utils.SecretExists(service.Name, service.Namespace, back.GetKubeClientset(), nil) {
 				c.String(http.StatusConflict, "A secret with the given name already exists")
 				return
 			}
-			secretsErr := utils.CreateSecret(service.Name, service.Namespace, service.Environment.Secrets, back.GetKubeClientset())
+			utils.SecretDetectedPattern(service.Environment.Secrets, cfg, uid, back.GetKubeClientset(),
+				map[string]string{
+					"service":                      service.Name,
+					"owner":                        service.Owner,
+					"namespace":                    service.Namespace,
+					"oscar.grycap.com/secret-type": "user",
+				})
+			secretsErr := utils.CreateSecret(service.Name, service.Namespace, service.Environment.Secrets, back.GetKubeClientset(),
+				map[string]string{
+					"service":                      service.Name,
+					"owner":                        service.Owner,
+					"namespace":                    service.Namespace,
+					"oscar.grycap.com/secret-type": "user",
+				})
 			if secretsErr != nil {
 				c.String(http.StatusConflict, "Error creating secrets for service: %v", secretsErr)
 				return
