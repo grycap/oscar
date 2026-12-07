@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -194,6 +195,70 @@ func TestMakeUpdateHandler(t *testing.T) {
 	}
 	if strings.Contains(back.UpdatedService.Script, "\r") {
 		t.Fatalf("expected script without CR characters, got %q", back.UpdatedService.Script)
+	}
+	testScriptlessServices(t, r, &cfg, http.MethodPut)
+
+}
+
+func TestMakeUpdateHandlerDeletesRemovedUserBucketDespiteRetainPolicy(t *testing.T) {
+	const isolatedBucket = "input-user1234567"
+	var isolatedBucketDeleted atomic.Bool
+	server := newBucketLifecycleTestServer(t, isolatedBucket, &isolatedBucketDeleted)
+	defer server.Close()
+
+	back := backends.MakeFakeBackend()
+	back.Service = &types.Service{
+		Name:           "svc",
+		Image:          "img",
+		Script:         "echo test",
+		Owner:          types.DefaultOwner,
+		IsolationLevel: types.IsolationLevelUser,
+		BucketList:     []string{isolatedBucket},
+		Input: []types.StorageIOConfig{{
+			Provider:        "minio.default",
+			Path:            "input/data",
+			LifecyclePolicy: types.VolumeLifecycleRetain,
+		}},
+		StorageProviders: &types.StorageProviders{
+			MinIO: map[string]*types.MinIOProvider{
+				types.DefaultProvider: {
+					Endpoint:  server.URL,
+					Region:    "us-east-1",
+					AccessKey: "ak",
+					SecretKey: "sk",
+				},
+			},
+		},
+	}
+	cfg := &types.Config{
+		MinIOProvider: &types.MinIOProvider{
+			Endpoint:  server.URL,
+			Region:    "us-east-1",
+			AccessKey: "ak",
+			SecretKey: "sk",
+		},
+	}
+
+	router := gin.New()
+	router.PUT("/system/services", MakeUpdateHandler(cfg, back))
+	body := `{
+		"name":"svc",
+		"image":"img",
+		"script":"echo test",
+		"isolation_level":"USER",
+		"allowed_users":[]
+	}`
+	req := httptest.NewRequest(http.MethodPut, "/system/services", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Basic admin")
+	resp := httptest.NewRecorder()
+	router.ServeHTTP(resp, req)
+
+	if resp.Code != http.StatusNoContent {
+		t.Fatalf("status = %d, want %d: %s", resp.Code, http.StatusNoContent, resp.Body.String())
+	}
+	if !isolatedBucketDeleted.Load() {
+		t.Fatal("expected removed user's isolated bucket to be deleted despite retain policy")
 	}
 }
 
@@ -555,6 +620,38 @@ func TestMakeUpdateHandlerValidatesModelServingUpdates(t *testing.T) {
 			}
 			if back.UpdatedService != nil {
 				t.Fatalf("expected validation to prevent backend update, got %+v", back.UpdatedService)
+			}
+		})
+	}
+}
+
+func testScriptlessServices(t *testing.T, router http.Handler, cfg *types.Config, method string) {
+	success := http.StatusCreated
+	if method == http.MethodPut {
+		success = http.StatusNoContent
+	}
+	for _, tc := range []struct {
+		name, backend, fields string
+		status                int
+	}{
+		{"native", "knative", `"synchronous":{"mode":"http"}`, success},
+		{"default", "knative", `"synchronous":{}`, 400},
+		{"script", "knative", `"synchronous":{"mode":"script"}`, 400},
+		{"other backend", "openfaas", `"synchronous":{"mode":"http"}`, 400},
+		{"unknown mode", "knative", `"script":"echo","synchronous":{"mode":"unknown"}`, 400},
+		{"interlink", "knative", `"synchronous":{"mode":"http"},"interlink_node_name":"virtual"`, 400},
+		{"expose", "knative", `"synchronous":{"mode":"http"},"expose":{"api_port":[8080]}`, 400},
+		{"model serving", "knative", `"synchronous":{"mode":"http"},"model_serving":{}`, 400},
+		{"async input", "knative", `"synchronous":{"mode":"http"},"input":[{"storage_provider":"minio.default","path":"bucket/input"}]`, 400},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg.ServerlessBackend = tc.backend
+			req := httptest.NewRequest(method, "/system/services", strings.NewReader(`{"name":"cowsay","image":"anydoc",`+tc.fields+"}"))
+			req.Header.Set("Authorization", "Bearer token")
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, req)
+			if w.Code != tc.status {
+				t.Fatalf("status %d, want %d: %s", w.Code, tc.status, w.Body.String())
 			}
 		})
 	}

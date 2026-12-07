@@ -57,6 +57,11 @@ func MakeUpdateHandler(cfg *types.Config, back types.ServerlessBackend) gin.Hand
 			c.String(http.StatusBadRequest, fmt.Sprintf("The service specification is not valid: %v", err))
 			return
 		}
+		if newService.Synchronous.Mode == types.SynchronousHTTP && cfg.ServerlessBackend != types.KnativeBackend {
+			c.String(http.StatusBadRequest, "synchronous HTTP mode requires the Knative backend")
+			return
+		}
+
 		if err := newService.Validate(); err != nil {
 			c.String(http.StatusBadRequest, fmt.Sprintf("The service specification is not valid: %v", err))
 			return

@@ -214,6 +214,8 @@ type Service struct {
 	// Only Knative ServerlessBackend applies this settings
 	// Optional.
 	Synchronous struct {
+		// Mode selects the supervisor script (default) or the image HTTP server.
+		Mode string `json:"mode,omitempty"`
 		// MinScale minimum number of active replicas (pods) for the service
 		// Optional. (default: 0)
 		MinScale int `json:"min_scale"`
@@ -250,7 +252,7 @@ type Service struct {
 	Output []StorageIOConfig `json:"output"`
 
 	// Script the user script to execute when the service is invoked
-	Script string `json:"script,omitempty" binding:"required"`
+	Script string `json:"script,omitempty" binding:"required_unless=Synchronous.Mode http"`
 
 	// ImagePullSecrets list of Kubernetes secrets to login to a private registry
 	// Optional
@@ -393,8 +395,22 @@ func (s *Service) HideSensitiveInfoIfNotOwner(uid string) {
 	}
 }
 
+const SynchronousHTTP = "http"
+
 // Validate checks that the service definition is valid and returns an error if not.
 func (s Service) Validate() error {
+	switch s.Synchronous.Mode {
+	case "", "script":
+	case SynchronousHTTP:
+		if s.InterLinkNodeName != "" || s.IsExposed() || s.IsModelServing() {
+			return fmt.Errorf("synchronous.mode http is incompatible with interlink_node_name, expose and model_serving")
+		}
+		if len(s.Input) > 0 && s.Script == "" {
+			return fmt.Errorf("asynchronous input requires a script")
+		}
+	default:
+		return fmt.Errorf("synchronous.mode must be script or http")
+	}
 
 	visibility := strings.TrimSpace(s.Visibility)
 	switch visibility {
@@ -445,6 +461,22 @@ func (s Service) Validate() error {
 		}
 	}
 
+	if len(s.Input) > 0 {
+		for _, input := range s.Input {
+			if err := input.Validate(); err != nil {
+				return fmt.Errorf("invalid input configuration: %v", err)
+			}
+		}
+	}
+
+	if len(s.Output) > 0 {
+		for _, output := range s.Output {
+			if err := output.Validate(); err != nil {
+				return fmt.Errorf("invalid output configuration: %v", err)
+			}
+		}
+	}
+
 	return nil
 }
 
@@ -491,7 +523,7 @@ func (svcVol *ServiceVolumeConfig) UnmarshalJSON(data []byte) error {
 
 	// Conditionally set the default lifecycle policy to "delete" if a size is specified but no policy is provided.
 	if strings.TrimSpace(aux.Size) != "" && strings.TrimSpace(aux.LifecyclePolicy) == "" {
-		aux.LifecyclePolicy = "delete"
+		aux.LifecyclePolicy = VolumeLifecycleDelete
 	}
 
 	*svcVol = ServiceVolumeConfig(aux)
@@ -502,9 +534,9 @@ func (svcVol *ServiceVolumeConfig) Validate() error {
 	if strings.TrimSpace(svcVol.Size) != "" {
 		lifecyclePolicy := strings.TrimSpace(svcVol.LifecyclePolicy)
 		switch lifecyclePolicy {
-		case "delete", "retain":
+		case VolumeLifecycleDelete, VolumeLifecycleRetain:
 		default:
-			return fmt.Errorf("service volume lifecycle_policy must be delete or retain")
+			return fmt.Errorf("service volume lifecycle_policy must be %s or %s", VolumeLifecycleDelete, VolumeLifecycleRetain)
 		}
 	}
 	return nil
@@ -576,6 +608,15 @@ func (e Expose) Validate() error {
 
 // ToPodSpec returns a k8s podSpec from the Service
 func (service *Service) ToPodSpec(cfg *Config) (*v1.PodSpec, error) {
+	return service.toPodSpec(cfg, false)
+}
+
+// ToKnativePodSpec builds the serving revision independently of asynchronous jobs.
+func (service *Service) ToKnativePodSpec(cfg *Config) (*v1.PodSpec, error) {
+	return service.toPodSpec(cfg, service.Synchronous.Mode == SynchronousHTTP)
+}
+
+func (service *Service) toPodSpec(cfg *Config, nativeHTTP bool) (*v1.PodSpec, error) {
 	resources, err := CreateResources(service)
 	if err != nil {
 		return nil, err
@@ -617,7 +658,12 @@ func (service *Service) ToPodSpec(cfg *Config) (*v1.PodSpec, error) {
 			},
 		},
 	}
-	if IsInterLinkService(service, cfg) {
+	if nativeHTTP {
+		// Knative supplies PORT. Run the image entrypoint without the supervisor or its configuration.
+		podSpec.Containers[0].Command = nil
+		podSpec.Containers[0].VolumeMounts = nil
+		podSpec.Volumes = nil
+	} else if IsInterLinkService(service, cfg) {
 		// Add specs of InterLink
 		SetInterlinkService(podSpec)
 	} else {
@@ -662,9 +708,10 @@ func (service *Service) ToPodSpec(cfg *Config) (*v1.PodSpec, error) {
 	}
 
 	// Add the required environment variables for the watchdog
-	err = addWatchdogEnvVars(podSpec, cfg, service)
-	if err != nil {
-		return nil, err
+	if !nativeHTTP {
+		if err := addWatchdogEnvVars(podSpec, cfg, service); err != nil {
+			return nil, err
+		}
 	}
 
 	if service.EnableSGX {

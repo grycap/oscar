@@ -273,6 +273,8 @@ func TestMakeCreateHandler(t *testing.T) {
 		})
 	}
 
+	testScriptlessServices(t, r, &cfg, http.MethodPost)
+
 	// Close the fake MinIO server
 	defer server.Close()
 }

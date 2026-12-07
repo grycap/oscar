@@ -1,8 +1,8 @@
 # OSCAR Service
 
 OSCAR allows the creation of serverless file-processing services based on
-container images. These services require a user-defined script with the
-commands responsible of the processing. The platform automatically mounts a
+container images. In the default script mode, OSCAR runs the user-defined
+`script` inside the service container for each invocation. The platform mounts a
 volume on the containers with the
 [FaaS Supervisor](https://github.com/grycap/faas-supervisor) component, which
 is in charge of:
@@ -12,6 +12,11 @@ is in charge of:
 - Execute the user-defined script.
 - Upload the content of the output folder accessible via the `TMP_OUTPUT_DIR`
     environment variable.
+
+For a [synchronous HTTP service](invoking-sync.md#native-http-containers),
+Knative starts the container using the image's entrypoint and command. The HTTP
+server handles each request directly. A user script is optional for this mode
+and is executed by the supervisor only for asynchronous jobs.
 
 In addition to the runtime variables managed by the FaaS Supervisor, OSCAR also
 injects service metadata variables in every container, such as
@@ -23,11 +28,11 @@ variables section](fdl.md#envvarsmap).
 
 ### FaaS Supervisor
 
-[FaaS Supervisor](https://github.com/grycap/faas-supervisor), the component in
-charge of managing the input and output of services, allows JSON or base64
-encoded body in service requests. The body of these requests will be
-automatically decoded into the invocation's input file available from the
-script through the `$INPUT_FILE_PATH` environment variable.
+For script-based invocations, the [FaaS Supervisor](https://github.com/grycap/faas-supervisor)
+makes the input file available to the user script through `$INPUT_FILE_PATH`.
+Clients can send raw file bytes. The supervisor also supports JSON and
+Base64-encoded inputs. For native HTTP services, the application defines the
+request format.
 
 The output of synchronous invocations will depend on the application itself:
 

@@ -280,6 +280,75 @@ func TestServiceValidateUpdate(t *testing.T) {
 	}
 }
 
+func TestServiceValidateStorageIO(t *testing.T) {
+	validService := func() Service {
+		return Service{
+			CPU:            DefaultServiceCPU,
+			Visibility:     PRIVATE,
+			IsolationLevel: IsolationLevelService,
+			Image:          "example/image",
+		}
+	}
+
+	validStorage := StorageIOConfig{
+		Provider:        "minio.default",
+		Path:            "bucket/path",
+		LifecyclePolicy: VolumeLifecycleDelete,
+	}
+
+	tests := []struct {
+		name        string
+		configure   func(*Service)
+		wantErrText string
+	}{
+		{
+			name: "valid input and output",
+			configure: func(service *Service) {
+				service.Input = []StorageIOConfig{validStorage}
+				service.Output = []StorageIOConfig{validStorage}
+			},
+		},
+		{
+			name: "invalid input",
+			configure: func(service *Service) {
+				service.Input = []StorageIOConfig{{
+					Path:            "bucket/path",
+					LifecyclePolicy: VolumeLifecycleDelete,
+				}}
+			},
+			wantErrText: "invalid input configuration: storage provider is required",
+		},
+		{
+			name: "invalid output",
+			configure: func(service *Service) {
+				service.Output = []StorageIOConfig{{
+					Provider:        "minio.default",
+					LifecyclePolicy: VolumeLifecycleDelete,
+				}}
+			},
+			wantErrText: "invalid output configuration: storage path is required",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			service := validService()
+			tt.configure(&service)
+
+			err := service.Validate()
+			if tt.wantErrText == "" {
+				if err != nil {
+					t.Fatalf("Validate() error = %v, want nil", err)
+				}
+				return
+			}
+			if err == nil || err.Error() != tt.wantErrText {
+				t.Fatalf("Validate() error = %v, want %q", err, tt.wantErrText)
+			}
+		})
+	}
+}
+
 func TestGetSupervisorPath(t *testing.T) {
 	// Deep copy the testService
 	copy, err := deepcopy.Anything(testService)
@@ -1006,5 +1075,28 @@ func TestServiceHideSensitiveInfoIfNotOwner(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestNativeHTTPPodSpec(t *testing.T) {
+	service := testService
+	service.Synchronous.Mode = SynchronousHTTP
+	revision, err := service.ToKnativePodSpec(&testConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := revision.Containers[0]
+	if len(app.Command) != 0 || len(app.Args) != 0 || len(revision.Volumes) != 0 {
+		t.Fatal("HTTP revision must use the image command without supervisor volumes")
+	}
+	if _, ok := envVarsToMap(app.Env)[WatchdogProcess]; ok {
+		t.Fatal("HTTP revision should not configure a watchdog process")
+	}
+	job, err := service.ToPodSpec(&testConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(job.Containers[0].Command) == 0 || envVarsToMap(job.Containers[0].Env)[WatchdogProcess] == "" {
+		t.Fatal("asynchronous jobs must still use the supervisor")
 	}
 }
