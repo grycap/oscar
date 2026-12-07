@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"regexp"
 	"strings"
 
 	"github.com/grycap/oscar/v4/pkg/types"
@@ -186,9 +187,25 @@ func SecretDetectedPattern(secrets map[string]string, cfg *types.Config, uid str
 		return
 	}
 	globalSecretValues := globalSecret.Data
+
 	for key, value := range secrets {
 		fmt.Println("key: ", key, "value: ", value)
-		if strings.Contains(value, "{{") && strings.Contains(value, "}}") {
+
+		isJinja, jinjaVars := ParseJinjaVariable(value)
+		if isJinja {
+			fmt.Println("Jinja variable detected in key:", key)
+			fmt.Println("Jinja variable parts:", jinjaVars)
+			if len(jinjaVars) == 2 && jinjaVars[0] == "oscar" {
+				secretKey := jinjaVars[1]
+				if secretValue, exists := globalSecretValues[secretKey]; exists {
+					secrets[key] = string(secretValue)
+					fmt.Printf("Replaced value for key '%s' with secret value from global secret.\n", key)
+				} else {
+					log.Printf("Secret key '%s' not found in global secret.\n", secretKey)
+				}
+			}
+		}
+		/*if strings.Contains(value, "{{") && strings.Contains(value, "}}") {
 			value1 := strings.ReplaceAll(value, "{{", "")
 			valueParse := strings.ReplaceAll(value1, "}}", "")
 			log.Printf("Potential secret pattern detected in key: %s", key)
@@ -198,6 +215,18 @@ func SecretDetectedPattern(secrets map[string]string, cfg *types.Config, uid str
 				// Replace the value with the corresponding value from the global secret if it exists
 				secrets[key] = string(globalSecretValues[valueSplit[1]])
 			}
-		}
+		}*/
 	}
+}
+
+func ParseJinjaVariable(input string) (bool, []string) {
+	re := regexp.MustCompile(`^\{\{\s*([a-zA-Z_][a-zA-Z0-9_]*(?:\.[a-zA-Z_][a-zA-Z0-9_]*)*)\s*\}\}$`)
+
+	matches := re.FindStringSubmatch(strings.TrimSpace(input))
+
+	if len(matches) != 2 {
+		return false, nil
+	}
+
+	return true, strings.Split(matches[1], ".")
 }
