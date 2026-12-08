@@ -60,6 +60,7 @@ nav:
   - Mount external volumes: mount.md
   - Additional configuration: additional-config.md
   - Metrics: metrics.md
+  - OSCAR Footprint and Overhead: performance-scalability.md
   - Deployment visibility: deployment-visibility.md
 
 - Development:
