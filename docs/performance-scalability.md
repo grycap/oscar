@@ -1,8 +1,9 @@
 # OSCAR Footprint and Overhead
 
-This page gives an order-of-magnitude view of the
-control-plane footprint. Results may vary depending on the Kubernetes distribution, enabled
-integrations, monitoring configuration, workload, and sampling method.
+This page gives an order-of-magnitude view of the control-plane footprint and
+uses an example workload to compare response times across OSCAR execution modes.
+Results may vary depending on the Kubernetes distribution, enabled integrations,
+monitoring configuration, workload, and sampling method.
 
 ## What is included?
 
@@ -69,3 +70,72 @@ approximate point-in-time `kubectl top` snapshot, rounded to whole MiB.
 | Monitoring namespace total | ~1.8 GiB (~31 mCPU average) |
 
 The monitoring total is an **optional observability overhead**.
+
+## Service invocation overhead
+
+A service that converts documents to Markdown was deployed in OSCAR for these
+experiments. An external API running locally alongside OSCAR invoked the
+service in four configurations.
+
+- **Asynchronous with cold start.** The API submitted an asynchronous job,
+  polled for completion, and retrieved the Markdown from object storage. The
+  measured response time included the cold start.
+- **Synchronous script.** OSCAR forwarded the `/run` request to the Knative
+  service. The OpenFaaS watchdog (`fwatchdog`) received the HTTP request and
+  launched the FaaS Supervisor for that invocation. The supervisor ran the
+  conversion script, and the watchdog returned its output in the HTTP response.
+- **Synchronous native HTTP.** OSCAR forwarded the same `/run` request to
+  the Knative service. The container started its own HTTP server from the
+  image's entrypoint. That server handled requests and returned the Markdown
+  directly, bypassing the watchdog and FaaS Supervisor.
+  With `synchronous.min_scale: 0` and Knative scale-to-zero enabled, the service
+  can scale to zero replicas when idle. The next request triggers a cold start.
+- **Exposed HTTP service.** The API sent requests to the service's exposed
+  HTTP endpoint.
+
+For the local baseline, the API performed the conversion itself. The table
+reports mean end-to-end response times over 40 API requests per PDF and
+configuration, including the additional processing the external API performs
+after conversion.
+
+All four OSCAR service configurations used 1 CPU and 1 GiB of RAM.
+
+| PDF size | Local mean (ms) | Async with cold start (ms) | Sync script (ms) | Sync native HTTP (ms) | Exposed HTTP service (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 221 KB | 121 | 4,503 | 307 | 139 | 194 |
+| 1 MB | 218 | 4,874 | 669 | 503 | 601 |
+| 3.44 MB | 270 | 4,754 | 612 | 315 | 341 |
+| 7.6 MB | 345 | 4,974 | 744 | 451 | 456 |
+| 10.5 MB | 745 | 5,797 | 1,295 | 839 | 861 |
+
+The 1 MB PDF showed a larger latency increase over local conversion than the
+3.44 MB and 7.6 MB PDFs in both synchronous modes and in the exposed HTTP
+configuration. Conversion work depends on the number of pages and their
+contents as well as file size.
+
+### Cold starts in synchronous invocations
+
+In a separate experiment, the native synchronous HTTP service was configured
+with Knative scale-to-zero enabled and `synchronous.min_scale: 0`. Five
+cold-start requests through the external API with the 221 KB PDF averaged
+**2,864 ms** end to end, including service startup, document conversion, and
+subsequent processing by the external API.
+
+### Added latency by execution mode
+
+For each PDF, added latency is the mean response time for the OSCAR execution
+mode minus the mean response time for local conversion of the same PDF. The
+7.6 MB PDF provides a worked example with a local baseline of 345 ms. The
+observed range shows how the difference varied across all five PDFs.
+
+| OSCAR execution mode | Added latency for the 7.6 MB PDF (ms) | Observed range across all PDFs (ms) |
+| --- | ---: | ---: |
+| Async with cold start | 4,629 | 4,382–5,052 |
+| Sync script | 399 | 186–550 |
+| Sync native HTTP | 106 | 18–285 |
+| Exposed HTTP service | 111 | 71–383 |
+
+Native synchronous HTTP had the smallest increase over local conversion for
+all five PDFs. These differences describe the latency observed by the calling
+application across the full execution path. The asynchronous result includes
+cold-start, polling, and result retrieval time.
