@@ -180,7 +180,6 @@ func SecretUserName(cfg *types.Config, owner string) string {
 }
 
 func SecretDetectedPattern(secrets map[string]string, cfg *types.Config, uid string, kubeClientset kubernetes.Interface, labels map[string]string) {
-	fmt.Println("secretDetecte Pattern")
 	globalSecret, err := GetSecret(SecretUserName(cfg, uid), BuildUserNamespace(cfg, uid), kubeClientset, labels)
 	if err != nil {
 		log.Printf("Error getting global secret: %v", err)
