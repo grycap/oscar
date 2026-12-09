@@ -88,8 +88,11 @@ func TestGetSecretsHandlerRequiresKey(t *testing.T) {
 	resp := httptest.NewRecorder()
 	r.ServeHTTP(resp, req)
 
-	if resp.Code != http.StatusNotFound {
-		t.Fatalf("expected get secrets status 404 without key, got %d: %s", resp.Code, resp.Body.String())
+	if resp.Code != http.StatusOK {
+		t.Fatalf("expected get secrets status 200 without key, got %d: %s", resp.Code, resp.Body.String())
+	}
+	if !strings.Contains(resp.Body.String(), "API_KEY") {
+		t.Fatalf("expected get secrets response to contain the key, got %q", resp.Body.String())
 	}
 }
 

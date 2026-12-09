@@ -189,33 +189,20 @@ func SecretDetectedPattern(secrets map[string]string, cfg *types.Config, uid str
 	globalSecretValues := globalSecret.Data
 
 	for key, value := range secrets {
-		fmt.Println("key: ", key, "value: ", value)
-
 		isJinja, jinjaVars := ParseJinjaVariable(value)
 		if isJinja {
-			fmt.Println("Jinja variable detected in key:", key)
-			fmt.Println("Jinja variable parts:", jinjaVars)
+			log.Printf("Jinja variable detected in key: %s", key)
+			log.Printf("Jinja variable parts: %v", jinjaVars)
 			if len(jinjaVars) == 2 && jinjaVars[0] == "oscar" {
 				secretKey := jinjaVars[1]
 				if secretValue, exists := globalSecretValues[secretKey]; exists {
 					secrets[key] = string(secretValue)
-					fmt.Printf("Replaced value for key '%s' with secret value from global secret.\n", key)
+					log.Printf("Replaced value for key '%s' with secret value from global secret.\n", key)
 				} else {
 					log.Printf("Secret key '%s' not found in global secret.\n", secretKey)
 				}
 			}
 		}
-		/*if strings.Contains(value, "{{") && strings.Contains(value, "}}") {
-			value1 := strings.ReplaceAll(value, "{{", "")
-			valueParse := strings.ReplaceAll(value1, "}}", "")
-			log.Printf("Potential secret pattern detected in key: %s", key)
-			valueSplit := strings.SplitN(valueParse, ".", 2)
-			if valueSplit[0] == "oscar" {
-
-				// Replace the value with the corresponding value from the global secret if it exists
-				secrets[key] = string(globalSecretValues[valueSplit[1]])
-			}
-		}*/
 	}
 }
 

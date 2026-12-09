@@ -60,15 +60,6 @@ func MakeGetSecretsHandler(back types.ServerlessBackend, kubeClientset kubernete
 			return
 		}
 
-		if list := c.Query("list"); list == "true" {
-			keys := make([]string, 0, len(secret.Data))
-			for key := range secret.Data {
-				keys = append(keys, key)
-			}
-			c.JSON(http.StatusOK, keys)
-			return
-		}
-
 		if key := c.Query("key"); key != "" {
 			value, ok := secret.Data[key]
 			if !ok {
@@ -79,7 +70,12 @@ func MakeGetSecretsHandler(back types.ServerlessBackend, kubeClientset kubernete
 			return
 		}
 
-		c.Status(http.StatusNotFound)
+		keys := make([]string, 0, len(secret.Data))
+		for key := range secret.Data {
+			keys = append(keys, key)
+		}
+		c.JSON(http.StatusOK, keys)
+
 	}
 }
 
