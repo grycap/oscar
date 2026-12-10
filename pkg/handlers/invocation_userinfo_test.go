@@ -55,6 +55,9 @@ func invocationOIDCFixture(t *testing.T) (string, func() bool, *atomic.Int32, *a
 	if err != nil {
 		t.Fatal(err)
 	}
+	config := &types.Config{
+		EntitlementURNPrefix: []string{"urn:example:entitlement:"},
+	}
 	auth.ClusterOidcManagers[server.URL] = manager
 	t.Cleanup(func() { delete(auth.ClusterOidcManagers, server.URL) })
 	token, err := jwt.NewWithClaims(jwt.SigningMethodRS256, jwt.MapClaims{
@@ -63,7 +66,7 @@ func invocationOIDCFixture(t *testing.T) (string, func() bool, *atomic.Int32, *a
 	if err != nil {
 		t.Fatal(err)
 	}
-	return token, func() bool { return manager.IsAuthorised(token) }, &calls, &fail
+	return token, func() bool { return manager.IsAuthorised(config, token) }, &calls, &fail
 }
 
 func TestJobUserInfoFailureDoesNotPanic(t *testing.T) {
@@ -218,8 +221,11 @@ func TestConcurrentCachedTokenAuthorizationWithUserInfo(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	config := &types.Config{
+		EntitlementURNPrefix: []string{"urn:example:entitlement:"},
+	}
 	manager := auth.ClusterOidcManagers[issuer]
-	ui, err := manager.GetUserInfo(token)
+	ui, err := manager.GetUserInfo(config, token)
 	if err != nil {
 		t.Fatal(err)
 	}

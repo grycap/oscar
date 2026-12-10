@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"slices"
 
 	"net/http"
 	"net/url"
@@ -41,16 +42,6 @@ const (
 	EGIGroupsURNPrefix = "urn:mace:egi.eu:group"
 	EGIIssuer          = "/realms/egi"
 	AI4EOSCIssuer      = "/realms/ai4eosc"
-
-	// AI4EOSCEntitlementURNPrefix prefix to identify the new AI4EOSC
-	// "eduperson_entitlement" URNs, e.g.
-	// "urn:geant:eosc-portal.eu:group:Platform Access:vo.ai4eosc.eu:role=Access-AP-U"
-	AI4EOSCEntitlementURNPrefix = "urn:geant:eosc-portal.eu:group:"
-
-	// Access levels issued through AI4EOSC entitlements that grant access to
-	// resource-consuming services such as OSCAR
-	ai4EOSCAccessLevelAPU = "ap-u"
-	ai4EOSCAccessLevelAPD = "ap-d"
 
 	SecretKeyLength = 10
 )
@@ -157,12 +148,12 @@ func getOIDCMiddleware(kubeClientset kubernetes.Interface, objectStorageIAM obje
 			return
 		}
 		// Check the token
-		if !oidcManager.IsAuthorised(rawToken) {
+		if !oidcManager.IsAuthorised(cfg, rawToken) {
 			c.AbortWithStatus(http.StatusUnauthorized)
 			return
 		}
 
-		ui, err := oidcManager.GetUserInfo(rawToken)
+		ui, err := oidcManager.GetUserInfo(cfg, rawToken)
 		if err != nil {
 			c.String(http.StatusInternalServerError, fmt.Sprintf("%v", err))
 			c.Abort()
@@ -233,7 +224,7 @@ func (om *oidcManager) clearExpired() {
 }
 
 // GetUserInfo obtains UserInfo from the issuer
-func (om *oidcManager) GetUserInfo(rawToken string) (*userInfo, error) {
+func (om *oidcManager) GetUserInfo(cfg *types.Config, rawToken string) (*userInfo, error) {
 	ot := oauth2.StaticTokenSource(&oauth2.Token{AccessToken: rawToken})
 
 	// Get OIDC UserInfo
@@ -253,7 +244,7 @@ func (om *oidcManager) GetUserInfo(rawToken string) (*userInfo, error) {
 	} else if strings.Contains(providerAuth, AI4EOSCIssuer) {
 		var claims KeycloakClaims
 		cerr = ui.Claims(&claims)
-		groups = getGroupsKeycloak(ui)
+		groups = getGroupsKeycloak(cfg.EntitlementURNPrefix, cfg.EntitlementAccessLevel, ui)
 	} else {
 		var claims KeycloakClaims
 		cerr = ui.Claims(&claims)
@@ -298,59 +289,50 @@ func getGroupsEGI(urns []string) []string {
 	return groups
 }
 
-func getGroupsKeycloak(ui *oidc.UserInfo) []string {
+func getGroupsKeycloak(entitlementURNPrefix []string, entitlementAccessLevel []string, ui *oidc.UserInfo) []string {
 	var claims GroupAI4EOSC
 	cerr := ui.Claims(&claims)
 	if cerr != nil {
 		return []string{}
 	}
 	groups := []string{}
-	// "realm_access.roles" (e.g. "platform-access:vo.ai4eosc.eu" or
-	// "access:vo.ai4eosc.eu:ap-u") are kept as a fallback while Keycloak
-	// still issues them alongside the new entitlements.
-	groups = append(groups, claims.RealmAccess.Roles...)
-	// New "eduperson_entitlement" URNs (e.g.
-	// "urn:geant:eosc-portal.eu:group:Platform Access:vo.ai4eosc.eu:role=Access-AP-U")
-	groups = append(groups, getGroupsAI4EOSCEntitlements(claims.EduPersonEntitlement)...)
+	groups = append(groups, getGroupsEntitlements(entitlementURNPrefix, entitlementAccessLevel, claims.EduPersonEntitlement)...)
 	return groups
 }
 
-// getGroupsAI4EOSCEntitlements derives group strings from the AI4EOSC
-// "eduperson_entitlement" URNs, which arrive URL-encoded. Once decoded an
-// entitlement has 7 fields separated by ':':
-//
-//	urn : geant : eosc-portal.eu : group : Platform Access : <VO> : role=Access-AP-<level>
-//
-// For the "ap-u" (project member) and "ap-d" (developer) levels, the only
-// levels OSCAR admits for resource-consuming services, it returns both the VO
-// (e.g. "vo.fluid.ai4eosc.eu") and the normalised level ("ap-u" or "ap-d").
-// The VO keeps the exact-match VO gating (UserHasVO/checkIdentity) working,
-// while the level can be matched against the normalised "ap-u"/"ap-d" entries
-// of the OIDC_GROUPS list. Entitlements with any other level are ignored.
-func getGroupsAI4EOSCEntitlements(urns []string) []string {
+func getGroupsEntitlements(entitlementURNPrefixComplete []string, entitlementAccessLevel []string, urns []string) []string {
 	groups := []string{}
-
-	for _, v := range urns {
-		urn, err := url.PathUnescape(strings.TrimSpace(v))
-		if err != nil {
-			continue
-		}
-		if !strings.HasPrefix(urn, AI4EOSCEntitlementURNPrefix) {
-			continue
-		}
-		urnFields := strings.Split(urn, ":")
-		if len(urnFields) < 7 {
-			continue
-		}
-		vo := urnFields[5]
-		// "Access-AP-U" -> "AP-U" -> "ap-u"
-		level := strings.ToLower(strings.TrimPrefix(strings.TrimPrefix(urnFields[6], "role="), "Access-"))
-		if (level != ai4EOSCAccessLevelAPU && level != ai4EOSCAccessLevelAPD) ||
-			!strings.HasPrefix(vo, "vo.") {
-			continue
-		}
-		groups = append(groups, vo, level)
+	// An empty prefix (misconfiguration) must not match any claim
+	if len(entitlementURNPrefixComplete) == 0 {
+		return groups
 	}
+
+	for _, entitlementURNPrefix := range entitlementURNPrefixComplete {
+		if entitlementURNPrefix == "" {
+			continue
+		}
+		for _, v := range urns {
+			urn, err := url.PathUnescape(strings.TrimSpace(v))
+			if err != nil {
+				continue
+			}
+			if !strings.HasPrefix(urn, entitlementURNPrefix) {
+				continue
+			}
+			urnFields := strings.Split(urn, ":")
+			if len(urnFields) < 7 {
+				continue
+			}
+			vo := urnFields[5]
+			level := strings.ToLower(strings.TrimPrefix(strings.TrimPrefix(urnFields[6], "role="), "Access-"))
+			if (!slices.Contains(entitlementAccessLevel, level)) ||
+				!strings.HasPrefix(vo, "vo.") {
+				continue
+			}
+			groups = append(groups, vo, level)
+		}
+	}
+
 	return groups
 }
 
@@ -374,8 +356,8 @@ func (om *oidcManager) UserHasVO(ui *userInfo, vo string) bool {
 	return false
 }
 
-func (om *oidcManager) GetUID(rawToken string) (string, error) {
-	ui, err := om.GetUserInfo(rawToken)
+func (om *oidcManager) GetUID(cfg *types.Config, rawToken string) (string, error) {
+	ui, err := om.GetUserInfo(cfg, rawToken)
 	if err != nil {
 		return "", err
 	}
@@ -383,7 +365,7 @@ func (om *oidcManager) GetUID(rawToken string) (string, error) {
 }
 
 // IsAuthorised checks if a token is authorised to access the API
-func (om *oidcManager) IsAuthorised(rawToken string) bool {
+func (om *oidcManager) IsAuthorised(cfg *types.Config, rawToken string) bool {
 	// Check if the token is valid
 	_, err := om.provider.Verifier(om.config).Verify(context.TODO(), rawToken)
 	if err != nil {
@@ -394,7 +376,7 @@ func (om *oidcManager) IsAuthorised(rawToken string) bool {
 	ui, found := om.tokenCache[rawToken]
 	if !found {
 		// Get userInfo from the issuer
-		ui, err = om.GetUserInfo(rawToken)
+		ui, err = om.GetUserInfo(cfg, rawToken)
 		if err != nil {
 			return false
 		}

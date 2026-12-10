@@ -158,7 +158,7 @@ func MakeJobHandler(cfg *types.Config, backendQuota types.QuotaBackend, back typ
 				return
 			}
 
-			ui, err := oidcManager.GetUserInfo(rawToken)
+			ui, err := oidcManager.GetUserInfo(cfg, rawToken)
 			if err != nil {
 				c.String(http.StatusBadGateway, "unable to retrieve OIDC user info")
 				return

@@ -319,6 +319,11 @@ type Config struct {
 
 	// MinIOQuotaStorage default storage allowed per bucket and user
 	MinIOQuotaStorage string `json:"-"`
+
+	// EntitlementURNPrefix prefix for the entitlements used to extract the access level
+	EntitlementURNPrefix []string `json:"-"`
+	// EntitlementAccessLevel list of allowed access levels for the entitlements used to extract the access level
+	EntitlementAccessLevel []string `json:"-"`
 }
 
 type ConfigForUser struct {
@@ -408,6 +413,8 @@ var configVars = []configVar{
 	{"MinIOQuotaEnabled", "MINIO_QUOTA_ENABLED", false, boolType, "false"},
 	{"MinIOQuotaBuckets", "MINIO_QUOTA_BUCKETS", false, stringType, "100"},
 	{"MinIOQuotaStorage", "MINIO_QUOTA_STORAGE", false, stringType, "5Gi"},
+	{"EntitlementURNPrefix", "ENTITLEMENT_URN_PREFIX", false, stringSliceType, "urn:geant:eosc-portal.eu:group:"},
+	{"EntitlementAccessLevel", "ENTITLEMENT_ACCESS_LEVEL", false, stringSliceType, "ap-u,ap-d"},
 }
 
 func readConfigVar(cfgVar configVar) (string, error) {

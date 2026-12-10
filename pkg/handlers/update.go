@@ -153,7 +153,7 @@ func MakeUpdateHandler(cfg *types.Config, back types.ServerlessBackend) gin.Hand
 					c.String(http.StatusBadRequest, "service VO is not configured")
 					return
 				}
-				if err := checkIdentity(&newService, authHeader); err != nil {
+				if err := checkIdentity(cfg, &newService, authHeader); err != nil {
 					c.String(http.StatusBadRequest, fmt.Sprintln(err))
 					return
 				}
