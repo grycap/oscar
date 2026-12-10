@@ -253,7 +253,7 @@ If multiple `input` or `output` entries refer to the same bucket with conflictin
 | Field                                | Description                          |
 | -------------------------------------| -------------------------------------|
 |`variables` </br> *map[string]string* | Map to define the environment variables that will be available in the service container |
-|`secrets` </br> *map[string]string* | Map to define the secret environment variables that will be available in the service container |
+|`secrets` </br> *map[string]string* | Map to define the secret environment variables that will be available in the service container. They can also be managed at runtime through the [`/system/services/{serviceName}/secrets` API](api.md#oscar-api) without redeploying the service |
 
 > ℹ️ For federated services, `secrets.refresh_token` is required. OSCAR Manager
 > stores this value in the user namespace and does not mount it into service pods.
@@ -266,6 +266,70 @@ OSCAR also injects a small set of reserved environment variables in every servic
 | `OSCAR_SERVICE_BASE_PATH` | Base exposed path: `/system/services/{service_name}/exposed` in default mode or `/` when using DNS in HTTPRoute mode (Ingress don't support DNS subdomains). It is an empty string for non-exposed services. |
 
 These variables are managed by OSCAR and are available in addition to the user-defined entries declared in `environment.variables`.
+
+### Using secrets in service definitions
+
+The secrets stored by the service's owner through the [`PUT /system/secrets`](api.md#oscar-api) API can be referenced in the service definition with the `{{oscar.<KEY>}}` placeholder, where `<KEY>` is the name of a key in the owner's secret.
+
+Two rules apply to the placeholder:
+
+- It must be the **entire value** of a key in the `secrets` map; values that embed it as a substring are not resolved.
+- The syntax is exact: the curly braces must enclose `oscar.<KEY>` with no spaces around it. `{{oscar.MY_KEY}}` resolves, while other forms such as `"prefix {{oscar.MY_KEY}}"` or `"{{ oscar.MY_KEY }}"` do not.
+
+When a service is created or updated, OSCAR Manager resolves the placeholder against the owner's secret, stores the resulting values in a Kubernetes Secret **named after the service** (in the service's namespace), and injects it into all of the service's containers. The variables can therefore be used inside the application - including the `script` section - as regular environment variables:
+
+```bash
+# the secret is available in the container as a regular env var
+echo "calling the upstream API with $MY_E2E_KEY"
+```
+
+> ❗️
+>
+> The `script` section is stored and executed as-is: OSCAR does not perform any templating on it. The only supported way to use a secret from the script is through an environment variable created by `environment.secrets`.
+
+Other notes:
+
+- Resolution happens when a service is created or updated, so if the value of a key changes afterwards, the service has to be updated again to pick up the new value.
+- If a key does not exist in the owner's secret, the variable is set to an **empty string** and the deployment does not fail.
+- The service's config map stores empty values for these keys; the real values only exist in the per-service Kubernetes Secret.
+
+> ℹ️
+>
+> Managed persistent volumes for the same service are documented in [VolumeSettings](#volumesettings).
+
+Example of a service definition using owner secrets:
+
+```yaml
+oscar:
+  endpoint: http://localhost:8080
+  auth_user: YOUR_USER
+  auth_password: YOUR_PASSWORD
+  ssl_verify: false
+
+functions:
+  oscar:
+  - example-secret:
+      name: secret-example
+      image: debian:12
+      visibility: public
+      environment:
+        variables:
+          APP_NAME: secret-example
+        secrets:
+          MY_E2E_KEY: "{{oscar.MY_E2E_KEY}}"
+          API_TOKEN: "{{oscar.API_TOKEN}}"
+      script: |
+        #!/bin/bash
+        set -euo pipefail
+        echo "service $APP_NAME is up"
+        # the secret is reached from the script as a regular env var
+        echo "MY_E2E_KEY is set (${#MY_E2E_KEY} chars)"
+      output:
+      - storage_provider: minio.default
+        path: docs/{oscar.workspace.username}/secret-example/out
+```
+
+In this example the script reaches the secrets through plain environment variables. Note that the real values never appear in the service's config map: they are injected in the container from the per-service Kubernetes Secret.
 
 ## StorageProviders
 
