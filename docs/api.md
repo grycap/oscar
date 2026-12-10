@@ -34,14 +34,28 @@ respond with `403 Forbidden` and a machine-readable JSON body:
 The `/system/secrets` endpoints manage the service environment secrets without
 redeploying the service:
 
+- `GET /system/secrets` returns the list of the secret keys stored in the
+  current user's secret as a JSON array (key names only, no values). It
+  responds with `404 Not Found` if the user has no secret yet.
 - `GET /system/secrets?key=API_KEY` returns the value of a secret key stored in
-  the current user's secret (404 if it does not exist). The user secret lives
-  in the user namespace and is named after the formatted user UID.
+  the current user's secret (404 if it does not exist).
 - `PUT /system/secrets` merges the given key-value pairs into the current
-  user's secret. The secrets are provided as a JSON object and the response is
-  `204 No Content` on success.
+  user's secret: existing keys not present in the request are preserved and
+  missing keys are created. The secrets are provided as a JSON object and the
+  response is `204 No Content` on success. The request is rejected with
+  `400 Bad Request`
+
+The service read and list endpoints (`GET /system/services` and
+`GET /system/services/{service}`) also include the `environment.secrets` field
+in the service JSON with the current values, but only when the authenticated
+user is the owner of the service; any other caller receives the service
+without that field.
 
 ```bash
+# Get the key list of the secrets of the current user
+curl -H "Authorization: Bearer YOUR_TOKEN" \
+     "https://oscar-cluster-remote/system/secrets"
+
 # Get a secret of the current user
 curl -H "Authorization: Bearer YOUR_TOKEN" \
      "https://oscar-cluster-remote/system/secrets?key=API_KEY"

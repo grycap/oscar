@@ -109,12 +109,7 @@ func MakeUpdateSecretsHandler(back types.ServerlessBackend, kubeClientset kubern
 			c.String(http.StatusBadRequest, "The secret specification must include at least one key")
 			return
 		}
-		for key := range req {
-			if key == types.RefreshTokenSecretKey || key == auth.AccessKey || key == auth.SecretKey || key == auth.OIDCUID {
-				c.String(http.StatusBadRequest, "secret key %q is reserved and cannot be modified", key)
-				return
-			}
-		}
+
 		namespace := utils.BuildUserNamespace(cfg, uid)
 		secretName := utils.SecretUserName(cfg, uid)
 		if err := utils.MergeSecretData(secretName, namespace, req, kubeClientset, map[string]string{
