@@ -77,7 +77,7 @@ A service that converts documents to Markdown was deployed in OSCAR for these
 experiments. An external API running locally alongside OSCAR invoked the
 service in four configurations.
 
-- **Asynchronous with cold start.** The API submitted an asynchronous job,
+- **Asynchronous with cold start.** The API submitted an asynchronous job, uploading the file to the MinIO bucket,
   polled for completion, and retrieved the Markdown from object storage. The
   measured response time included the cold start.
 - **Synchronous script.** OSCAR forwarded the `/run` request to the Knative
@@ -138,4 +138,6 @@ observed range shows how the difference varied across all five PDFs.
 Native synchronous HTTP had the smallest increase over local conversion for
 all five PDFs. These differences describe the latency observed by the calling
 application across the full execution path. The asynchronous result includes
-cold-start, polling, and result retrieval time.
+cold-start, polling, and result retrieval time. The comparatively high
+asynchronous latency is primarily due to the default timing intervals used by
+the Kubernetes scheduler; these platform-level waits are not controlled by OSCAR.
