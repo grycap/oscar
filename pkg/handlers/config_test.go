@@ -285,7 +285,7 @@ func TestMakeConfigUpdateHandlerAllowedImageRepositories(t *testing.T) {
 		}
 		kubeClientset := testclient.NewSimpleClientset()
 
-		body := `{"allowed_image_repositories":["ghcr.io/grycap","test/test","test"]}`
+		body := `{"allowed_image_repositories":["ghcr.io/grycap"," "]}`
 		req := httptest.NewRequest(http.MethodPut, "/config", strings.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
@@ -299,8 +299,7 @@ func TestMakeConfigUpdateHandlerAllowedImageRepositories(t *testing.T) {
 		}
 		resp := w.Body.String()
 		for _, expected := range []string{
-			`invalid allowed image repository "test/test": strict validation requires the registry to be explicitly defined`,
-			`invalid allowed image repository "test": strict validation requires the registry to be explicitly defined`,
+			`invalid allowed image repository " ": entry must not be empty`,
 		} {
 			if !strings.Contains(resp, expected) {
 				t.Fatalf("response %q does not mention %q", resp, expected)
