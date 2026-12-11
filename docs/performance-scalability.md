@@ -73,7 +73,7 @@ The monitoring total is an **optional observability overhead**.
 
 ## Service invocation overhead
 
-A service that converts documents to Markdown was deployed in OSCAR for these
+The AnyDoc service, which converts documents to Markdown was deployed in OSCAR for these
 experiments. An external API running locally alongside OSCAR invoked the
 service in four configurations.
 
