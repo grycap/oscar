@@ -143,7 +143,7 @@ func MakeCreateHandler(cfg *types.Config, back types.ServerlessBackend) gin.Hand
 			if service.VO != "" {
 				for _, vo := range cfg.OIDCGroups {
 					if vo == service.VO {
-						err := checkIdentity(&service, authHeader)
+						err := checkIdentity(cfg, &service, authHeader)
 						if err != nil {
 							c.String(http.StatusBadRequest, fmt.Sprintln(err))
 							return
@@ -156,7 +156,7 @@ func MakeCreateHandler(cfg *types.Config, back types.ServerlessBackend) gin.Hand
 					var notFound = true
 					for _, vo := range cfg.OIDCGroups {
 						service.VO = vo
-						err := checkIdentity(&service, authHeader)
+						err := checkIdentity(cfg, &service, authHeader)
 						if err == nil {
 							notFound = false
 							break
@@ -999,7 +999,7 @@ func getProviderInfo(rawInfo string) (string, string) {
 	return provID, provName
 }
 
-func checkIdentity(service *types.Service, authHeader string) error {
+func checkIdentity(cfg *types.Config, service *types.Service, authHeader string) error {
 	rawToken := strings.TrimPrefix(authHeader, "Bearer ")
 	issuer, err := auth.GetIssuerFromToken(rawToken)
 	if err != nil {
@@ -1009,7 +1009,7 @@ func checkIdentity(service *types.Service, authHeader string) error {
 	if oidcManager == nil {
 		return err
 	}
-	ui, err := oidcManager.GetUserInfo(rawToken)
+	ui, err := oidcManager.GetUserInfo(cfg, rawToken)
 	if err != nil {
 		return err
 	}

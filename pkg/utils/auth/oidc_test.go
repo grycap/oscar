@@ -125,6 +125,8 @@ func TestIsAuthorised(t *testing.T) {
 	}
 	oidcManager.config.InsecureSkipSignatureCheck = true
 
+	cfg := &types.Config{}
+
 	claims1 := jwt.MapClaims{
 		"iss":              issuer,
 		"sub":              subject,
@@ -136,7 +138,7 @@ func TestIsAuthorised(t *testing.T) {
 	token1 := GetToken(claims1)
 	fmt.Println(token1)
 	// Test when the token is authorised
-	if !oidcManager.IsAuthorised(token1) {
+	if !oidcManager.IsAuthorised(cfg, token1) {
 		t.Errorf("expected token1 to be authorised")
 	}
 	claims2 := jwt.MapClaims{
@@ -149,7 +151,7 @@ func TestIsAuthorised(t *testing.T) {
 	// Test when the token is not authorised
 	token2 := GetToken(claims2)
 	fmt.Println(token2)
-	if oidcManager.IsAuthorised(token2) {
+	if oidcManager.IsAuthorised(cfg, token2) {
 		t.Errorf("expected token2 to not be authorised")
 	}
 }
@@ -240,7 +242,7 @@ func TestGetUserInfo(t *testing.T) {
 	}
 
 	rawToken := GetToken(claims)
-	ui, err := oidcManager.GetUserInfo(rawToken)
+	ui, err := oidcManager.GetUserInfo(&types.Config{}, rawToken)
 	if err != nil {
 		t.Errorf("expected no error, got %v", err)
 	}
@@ -524,12 +526,193 @@ func TestGetUID(t *testing.T) {
 	}
 
 	rawToken := GetToken(claims)
-	uid, err := oidcManager.GetUID(rawToken)
+	uid, err := oidcManager.GetUID(&types.Config{}, rawToken)
 	if err != nil {
 		t.Fatalf("unexpected error getting uid: %v", err)
 	}
 	if uid != "uid-1234" {
 		t.Fatalf("unexpected uid, got %s", uid)
+	}
+}
+
+func TestGetGroupsAI4EOSCEntitlements(t *testing.T) {
+	urns := []string{
+		"urn%3Ageant%3Amy-portal.here:group:Platform%20Access:vo.firstgroup:role=Access-LT-E",
+		"urn:geant:my-portal.here:group:Platform Access:vo.secondgroup:role=Access-AW-V",
+		"urn%3Ageant%3Amy-portal.here:group:Platform%20Access:vo.secondgroup:role=Access-LT-E1",
+		"urn:mace:egi.eu:group:vo.example.eu:role=member",
+		"urn%3Ageant%3Amy-portal.here:group:Platform%20Access:vo.secondgroup",
+		"not-a-valid%Zpercent-encoding",
+	}
+
+	expected := []string{
+		"vo.firstgroup", "lt-e",
+		"vo.secondgroup", "aw-v",
+	}
+
+	groups := getGroupsEntitlements([]string{"urn:geant:my-portal.here:group:"}, []string{"lt-e", "aw-v"}, urns)
+	if !reflect.DeepEqual(groups, expected) {
+		t.Errorf("expected groups to be %v, got %v", expected, groups)
+	}
+}
+
+func TestGetGroupsEntitlementsValidation(t *testing.T) {
+	const prefix = "urn:geant:eosc-portal.eu:group:"
+	defaultLevels := []string{"ap-u", "ap-d"}
+
+	// URN fields: urn|geant|eosc-portal.eu|group|Platform Access|VO|role=Access-AP-<level>
+	base := "urn:geant:eosc-portal.eu:group:Platform Access:vo.secondgroup"
+
+	scenarios := []struct {
+		name      string
+		urn       string
+		prefix    string
+		levels    []string
+		want      []string
+		wantEmpty bool
+	}{
+		{name: "ap-u-granted", urn: base + ":role=Access-AP-U", prefix: prefix, levels: defaultLevels, want: []string{"vo.secondgroup", "ap-u"}},
+		{name: "ap-d-granted", urn: base + ":role=Access-AP-D", prefix: prefix, levels: defaultLevels, want: []string{"vo.secondgroup", "ap-d"}},
+		{name: "empty-level-denied", urn: base + ":", prefix: prefix, levels: defaultLevels, wantEmpty: true},
+		// "role=Access-AP" normalises to "ap", a substring of "ap-u"; it must
+		// be rejected by exact matching (a substring match would grant access)
+		{name: "partial-level-denied", urn: base + ":role=Access-AP", prefix: prefix, levels: defaultLevels, wantEmpty: true},
+		{name: "intermediate-level-denied", urn: base + ":role=Access-AP-A1", prefix: prefix, levels: defaultLevels, wantEmpty: true},
+		{name: "prefix-mismatch-denied", urn: base + ":role=Access-AP-U", prefix: "urn:other:example.com:group:", levels: defaultLevels, wantEmpty: true},
+		{name: "empty-prefix-fail-closed", urn: base + ":role=Access-AP-U", prefix: "", levels: defaultLevels, wantEmpty: true},
+		{name: "custom-level-granted", urn: base + ":role=Access-AP-A1", prefix: prefix, levels: []string{"ap-a1"}, want: []string{"vo.secondgroup", "ap-a1"}},
+		{name: "custom-level-not-in-list-denied", urn: base + ":role=Access-AP-U", prefix: prefix, levels: []string{"ap-a1"}, wantEmpty: true},
+	}
+
+	for _, s := range scenarios {
+		t.Run(s.name, func(t *testing.T) {
+			groups := getGroupsEntitlements([]string{s.prefix}, s.levels, []string{s.urn})
+			if s.wantEmpty {
+				if len(groups) != 0 {
+					t.Errorf("expected no groups, got %v", groups)
+				}
+				return
+			}
+			if !reflect.DeepEqual(groups, s.want) {
+				t.Errorf("expected groups to be %v, got %v", s.want, groups)
+			}
+		})
+	}
+}
+
+func TestAI4EOSCEntitlementsAuthorisation(t *testing.T) {
+	testsupport.SkipIfCannotListen(t)
+
+	scenarios := []struct {
+		name     string
+		userinfo string
+		gates    []string
+		wantAuth bool
+		expectVO string
+	}{
+		{
+			name: "entitlement-ap-u-authorized",
+			userinfo: `{"sub":"uid-1","eduperson_entitlement":[
+				"urn%3Ageant%3Aeosc-portal.eu:group:Platform%20Access:vo.firstgroup:role=Access-AP-U"]}`,
+			gates:    []string{"ap-u"},
+			wantAuth: true,
+		},
+		{
+			name: "entitlement-ap-d-authorized",
+			userinfo: `{"sub":"uid-1","eduperson_entitlement":[
+				"urn%3Ageant%3Aeosc-portal.eu:group:Platform%20Access:vo.secondgroup:role=Access-AP-D"]}`,
+			gates:    []string{"ap-d"},
+			wantAuth: true,
+		},
+		{
+			name: "entitlement-ap-a1-ignored",
+			userinfo: `{"sub":"uid-1","eduperson_entitlement":[
+				"urn%3Ageant%3Aeosc-portal.eu:group:Platform%20Access:vo.secondgroup:role=Access-AP-A1",
+				"urn%3Ageant%3Aeosc-portal.eu:group:Platform%20Access:vo.secondgroup:role=Access-AP-A"]}`,
+			gates:    []string{"ap-u", "ap-d"},
+			wantAuth: false,
+		},
+		{
+			name: "legacy-roles-and-entitlements-union",
+			userinfo: `{"sub":"uid-1","realm_access":{
+				"roles":["access:vo.secondgroup:ap-a1"]},
+				"eduperson_entitlement":[
+				"urn%3Ageant%3Aeosc-portal.eu:group:Platform%20Access:vo.secondgroup:role=Access-AP-U"]}`,
+			gates:    []string{"ap-u"},
+			wantAuth: true,
+		},
+		{
+			name: "entitlement-vo-gating",
+			userinfo: `{"sub":"uid-1","eduperson_entitlement":[
+				"urn%3Ageant%3Aeosc-portal.eu:group:Platform%20Access:vo.firstgroup:role=Access-AP-U"]}`,
+			gates:    []string{"ap-u", "vo.firstgroup"},
+			wantAuth: true,
+			expectVO: "vo.firstgroup",
+		},
+	}
+
+	for _, s := range scenarios {
+		t.Run(s.name, func(t *testing.T) {
+			var server *httptest.Server
+			server = httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, hreq *http.Request) {
+				rw.Header().Set("Content-Type", "application/json")
+				switch hreq.URL.Path {
+				case "/realms/ai4eosc/.well-known/openid-configuration":
+					_, _ = fmt.Fprintf(rw, `{"issuer":%q,"authorization_endpoint":%q,"userinfo_endpoint":%q}`,
+						server.URL+"/realms/ai4eosc",
+						server.URL+"/realms/ai4eosc/auth",
+						server.URL+"/realms/ai4eosc/userinfo")
+				case "/realms/ai4eosc/userinfo":
+					_, _ = rw.Write([]byte(s.userinfo))
+				default:
+					rw.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			defer server.Close()
+			issuer := server.URL + "/realms/ai4eosc"
+
+			oidcManager, err := NewOIDCManager(issuer, "uid-1", s.gates)
+			if err != nil {
+				t.Fatalf("unexpected error creating manager: %v", err)
+			}
+			oidcManager.config.InsecureSkipSignatureCheck = true
+
+			claims := jwt.MapClaims{
+				"iss": issuer,
+				"sub": "uid-1",
+				"exp": time.Now().Add(1 * time.Hour).Unix(),
+				"iat": time.Now().Unix(),
+			}
+			token := GetToken(claims)
+
+			cfg := &types.Config{
+				EntitlementURNPrefix:   []string{"urn:geant:eosc-portal.eu:group:"},
+				EntitlementAccessLevel: []string{"ap-u", "ap-d"},
+			}
+			if got := oidcManager.IsAuthorised(cfg, token); got != s.wantAuth {
+				t.Errorf("expected token to be %v authorised, got %v", s.wantAuth, got)
+			}
+
+			if s.expectVO != "" {
+				ui, err := oidcManager.GetUserInfo(cfg, token)
+				if err != nil {
+					t.Fatalf("unexpected error getting user info: %v", err)
+				}
+				if !oidcManager.UserHasVO(ui, s.expectVO) {
+					t.Errorf("expected user to have VO %v in groups %v", s.expectVO, ui.Groups)
+				}
+				if oidcManager.UserHasVO(ui, "vo.other.eu") {
+					t.Errorf("expected user to not have VO vo.other.eu in groups %v", ui.Groups)
+				}
+				cfg := &types.Config{OIDCGroups: s.gates}
+				if !oidcManager.UserInOneGroup(ui, cfg) {
+					t.Errorf("expected user to be in one of groups %v with groups %v", s.gates, ui.Groups)
+				}
+				if oidcManager.UserInOneGroup(ui, &types.Config{OIDCGroups: []string{"vo.other.eu"}}) {
+					t.Errorf("expected user to not be in any of groups [vo.other.eu] with groups %v", ui.Groups)
+				}
+			}
+		})
 	}
 }
 

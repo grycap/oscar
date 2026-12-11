@@ -1247,6 +1247,9 @@ func TestCheckIdentity(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error creating oidc manager: %v", err)
 	}
+	config := &types.Config{
+		EntitlementURNPrefix: []string{"urn:example:entitlement:"},
+	}
 	auth.ClusterOidcManagers[server.URL] = manager
 
 	claims := jwt.MapClaims{
@@ -1265,7 +1268,7 @@ func TestCheckIdentity(t *testing.T) {
 		Labels: map[string]string{},
 	}
 
-	if err := checkIdentity(service, "Bearer "+rawToken); err != nil {
+	if err := checkIdentity(config, service, "Bearer "+rawToken); err != nil {
 		t.Fatalf("expected identity check to pass, got %v", err)
 	}
 	if vo != service.VO {
