@@ -38,7 +38,6 @@ const (
 
 // Custom logger
 var createLogger = log.New(os.Stdout, "[CREATE-BUCKETS-HANDLER] ", log.Flags())
-var isAdminUser = false
 
 // MakeCreateHandler godoc
 // @Summary Create bucket
@@ -65,7 +64,11 @@ func MakeCreateHandler(cfg *types.Config, kubeClientset kubernetes.Interface) gi
 			c.String(http.StatusBadRequest, fmt.Sprintf("The Bucket specification is not valid: %v", err))
 			return
 		}
-		isAdminUser = false
+
+		// Determine admin status from the request — request-scoped, not shared
+		// across goroutines. A request is considered admin (basic-auth) when the
+		// Authorization header does not carry a Bearer token.
+		isAdminUser := false
 		uid = cfg.Name
 
 		authHeader := c.GetHeader("Authorization")
@@ -125,9 +128,22 @@ func MakeCreateHandler(cfg *types.Config, kubeClientset kubernetes.Interface) gi
 				return
 			}
 		}
-		if err := objectStorageIAM.GetClient(c.Request.Context()).CreateS3Path(s3Client, splitPath, false); err != nil {
+		storageClient := objectStorageIAM.GetClient(c.Request.Context())
+		if err := storageClient.CreateS3Path(s3Client, splitPath, false); err != nil {
 			c.String(http.StatusBadRequest, fmt.Sprintf("Error creating bucket with name '%s': %v", splitPath[0], err))
 			return
+		}
+
+		// cleanupBucket deletes the bucket that was just created if any of the
+		// subsequent configuration steps (tagging, quota, policies) fail.
+		// This prevents orphaned, owner-less buckets from escaping the quota
+		// count (see specs/007-bucket-quotas FR-008/FR-022).
+		cleanupBucket := func(reason string) {
+			if delErr := storageClient.DeleteBucket(s3Client, splitPath[0]); delErr != nil {
+				createLogger.Printf("Rollback failed for bucket '%s' after %s: %v", splitPath[0], reason, delErr)
+			} else {
+				createLogger.Printf("Rolled back bucket '%s' after %s", splitPath[0], reason)
+			}
 		}
 
 		ownerName := "oscar"
@@ -146,12 +162,14 @@ func MakeCreateHandler(cfg *types.Config, kubeClientset kubernetes.Interface) gi
 		// Bucket metadata for filtering
 		tags := utils.BucketTags(bucket, ownerName)
 
-		if err := objectStorageIAM.GetClient(c.Request.Context()).SetTags(splitPath[0], tags); err != nil {
+		if err := storageClient.SetTags(splitPath[0], tags); err != nil {
+			cleanupBucket("tagging failure")
 			c.String(http.StatusBadRequest, fmt.Sprintf("Error tagging bucket: %v", err))
 			return
 		}
 		if minIOQuota != nil && minIOQuota.StoragePerBucket != "" {
-			if err := objectStorageIAM.GetClient(c.Request.Context()).SetBucketStorageQuota(splitPath[0], minIOQuota.StoragePerBucket); err != nil {
+			if err := storageClient.SetBucketStorageQuota(splitPath[0], minIOQuota.StoragePerBucket); err != nil {
+				cleanupBucket("storage quota failure")
 				c.String(http.StatusInternalServerError, fmt.Sprintf("Error setting bucket quota: %v", err))
 				return
 			}
@@ -161,8 +179,9 @@ func MakeCreateHandler(cfg *types.Config, kubeClientset kubernetes.Interface) gi
 			bucket.Visibility = types.PRIVATE
 		}
 		if uid != cfg.Username {
-			err := objectStorageIAM.GetClient(c.Request.Context()).SetPolicies(bucket)
+			err := storageClient.SetPolicies(bucket)
 			if err != nil {
+				cleanupBucket("policy creation failure")
 				c.String(http.StatusInternalServerError, fmt.Sprintf("Error creating policies for bucket: %v", err))
 				return
 			}

@@ -46,7 +46,7 @@ func MakeListHandler(cfg *types.Config) gin.HandlerFunc {
 	return func(c *gin.Context) {
 
 		authHeader := c.GetHeader("Authorization")
-		isAdminUser = false
+		isAdminUser := false
 		var uid string
 		var err error
 		var bucketsList *s3.ListBucketsOutput
