@@ -95,10 +95,9 @@ func normalizeRepositoryEntry(entry string) (allowedRepository, error) {
 	if hasSlash && looksLikeRegistry(first) {
 		registry, repository = first, rest
 	}
-	if registry == "" {
-		registry = dockerHubRegistry
-	} else if registry == "docker.io" {
-		// docker.io is the Docker Hub alias; use its canonical name.
+	// docker.io is the Docker Hub alias; unqualified entries and aliases
+	// are canonicalized to its canonical name.
+	if registry == "" || registry == "docker.io" {
 		registry = dockerHubRegistry
 	}
 	if repository == "" {
