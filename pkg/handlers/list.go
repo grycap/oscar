@@ -61,6 +61,7 @@ func MakeListHandler(back types.ServerlessBackend, kubeClientset kubernetes.Inte
 			isAllowedServiceForUser := false
 			allowedServicesForUser := []*types.Service{}
 			for _, service := range services {
+				addSecretsToServiceIfOwner(back, service, uid, kubeClientset)
 				switch service.Visibility {
 				case types.PUBLIC:
 					isAllowedServiceForUser = true

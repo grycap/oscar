@@ -438,7 +438,7 @@ func validateExposeAuthConfig(service types.Service, cfg *types.Config) error {
 func createDeployment(service types.Service, namespace string, kubeClientset kubernetes.Interface, cfg *types.Config) error {
 	utils.CreateWorkload(service, namespace, cfg, getPodTemplateSpec)
 	deployment := getDeploymentSpec(service, namespace, cfg)
-	if utils.SecretExists(service.Name, namespace, kubeClientset) {
+	if utils.SecretExists(service.Name, namespace, kubeClientset, nil) {
 		deployment.Spec.Template.Spec.Containers[0].EnvFrom = []v1.EnvFromSource{
 			{
 				SecretRef: &v1.SecretEnvSource{
@@ -642,7 +642,7 @@ func updateDeployment(service types.Service, namespace string, kubeClientset kub
 	}
 
 	deployment := getDeploymentSpec(service, namespace, cfg)
-	if utils.SecretExists(service.Name, namespace, kubeClientset) {
+	if utils.SecretExists(service.Name, namespace, kubeClientset, nil) {
 		deployment.Spec.Template.Spec.Containers[0].EnvFrom = []v1.EnvFromSource{
 			{
 				SecretRef: &v1.SecretEnvSource{

@@ -860,7 +860,7 @@ func TestKubeDeleteServiceRemovesServiceSecret(t *testing.T) {
 		t.Fatalf("unexpected error deleting service: %v", err)
 	}
 
-	if utils.SecretExists(service.Name, service.Namespace, clientset) {
+	if utils.SecretExists(service.Name, service.Namespace, clientset, nil) {
 		t.Fatalf("expected service secret to be removed")
 	}
 }

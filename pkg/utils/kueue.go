@@ -569,7 +569,7 @@ func CheckWorkloadAdmited(service types.Service, namespace string, cfg *types.Co
 	} else {
 		KueueLogger.Printf("workload for exposed service '%s' is admitted", service.Name)
 		deployment := templateFunction(service, namespace, cfg) //getDeploymentSpec
-		if SecretExists(service.Name, namespace, kubeClientset) {
+		if SecretExists(service.Name, namespace, kubeClientset, nil) {
 			fmt.Println("exist")
 			deployment.Spec.Template.Spec.Containers[0].EnvFrom = []v1.EnvFromSource{
 				{
