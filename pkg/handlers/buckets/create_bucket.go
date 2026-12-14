@@ -41,6 +41,40 @@ const (
 // Custom logger
 var createLogger = log.New(os.Stdout, "[CREATE-BUCKETS-HANDLER] ", log.Flags())
 
+// rollbackNewBucket undoes a bucket that was just created when a subsequent
+// configuration step (tagging, quota, policies) fails. It prevents orphaned,
+// owner-less buckets from escaping the quota count (FR-008/FR-022).
+//
+// Safety rules:
+//   - If bucketCreatedByUs is false the bucket pre-existed; rollback is skipped.
+//   - If policyAttempted is true, UnsetPolicies runs first. If that fails the
+//     bucket is NOT deleted (fail-closed) so the name is not released with
+//     stale ARN grants still attached.
+func rollbackNewBucket(
+	storageClient *types.MinIOAdminClient,
+	s3Client *s3.S3,
+	bucket types.MinIOBucket,
+	bucketCreatedByUs bool,
+	policyAttempted bool,
+	reason string,
+) {
+	if !bucketCreatedByUs {
+		createLogger.Printf("Skipping rollback for pre-existing bucket '%s' after %s", bucket.BucketName, reason)
+		return
+	}
+	if policyAttempted {
+		if unsetErr := storageClient.UnsetPolicies(bucket); unsetErr != nil {
+			createLogger.Printf("Rollback: failed to unset policies for bucket '%s': %v — aborting deletion to prevent stale grants", bucket.BucketName, unsetErr)
+			return
+		}
+	}
+	if delErr := storageClient.DeleteBucket(s3Client, bucket.BucketName); delErr != nil {
+		createLogger.Printf("Rollback failed for bucket '%s' after %s: %v", bucket.BucketName, reason, delErr)
+	} else {
+		createLogger.Printf("Rolled back bucket '%s' after %s", bucket.BucketName, reason)
+	}
+}
+
 // MakeCreateHandler godoc
 // @Summary Create bucket
 // @Description Create a user MinIO bucket with the desired visibility.
@@ -164,38 +198,13 @@ func MakeCreateHandler(cfg *types.Config, kubeClientset kubernetes.Interface) gi
 		// If the path includes a subfolder, create it inside the bucket.
 		if len(splitPath) >= 2 {
 			if err := storageClient.CreateS3Path(s3Client, splitPath, true); err != nil {
+				rollbackNewBucket(storageClient, s3Client, bucket, bucketCreatedByUs, false, "subfolder creation failure")
 				c.String(http.StatusBadRequest, fmt.Sprintf("Error creating folder in bucket '%s': %v", splitPath[0], err))
 				return
 			}
 		}
 
-		// policyAttempted tracks whether SetPolicies was called (even if it
-		// failed midway), so rollback always attempts UnsetPolicies to revert
-		// any partially applied IAM grants.
 		policyAttempted := false
-
-		// cleanupBucket rolls back the bucket that was just created if any of
-		// the subsequent configuration steps (tagging, quota, policies) fail.
-		// This prevents orphaned, owner-less buckets from escaping the quota
-		// count (see specs/007-bucket-quotas FR-008/FR-022).
-		cleanupBucket := func(reason string) {
-			if !bucketCreatedByUs {
-				createLogger.Printf("Skipping rollback for pre-existing bucket '%s' after %s", splitPath[0], reason)
-				return
-			}
-			// Always attempt to revert IAM policies if SetPolicies was called,
-			// even on a partial failure — mirrors the normal delete path.
-			if policyAttempted {
-				if unsetErr := storageClient.UnsetPolicies(bucket); unsetErr != nil {
-					createLogger.Printf("Rollback: failed to unset policies for bucket '%s': %v", splitPath[0], unsetErr)
-				}
-			}
-			if delErr := storageClient.DeleteBucket(s3Client, splitPath[0]); delErr != nil {
-				createLogger.Printf("Rollback failed for bucket '%s' after %s: %v", splitPath[0], reason, delErr)
-			} else {
-				createLogger.Printf("Rolled back bucket '%s' after %s", splitPath[0], reason)
-			}
-		}
 
 		ownerName := "oscar"
 		if !isAdminUser {
@@ -214,13 +223,13 @@ func MakeCreateHandler(cfg *types.Config, kubeClientset kubernetes.Interface) gi
 		tags := utils.BucketTags(bucket, ownerName)
 
 		if err := storageClient.SetTags(splitPath[0], tags); err != nil {
-			cleanupBucket("tagging failure")
+			rollbackNewBucket(storageClient, s3Client, bucket, bucketCreatedByUs, policyAttempted, "tagging failure")
 			c.String(http.StatusBadRequest, fmt.Sprintf("Error tagging bucket: %v", err))
 			return
 		}
 		if minIOQuota != nil && minIOQuota.StoragePerBucket != "" {
 			if err := storageClient.SetBucketStorageQuota(splitPath[0], minIOQuota.StoragePerBucket); err != nil {
-				cleanupBucket("storage quota failure")
+				rollbackNewBucket(storageClient, s3Client, bucket, bucketCreatedByUs, policyAttempted, "storage quota failure")
 				c.String(http.StatusInternalServerError, fmt.Sprintf("Error setting bucket quota: %v", err))
 				return
 			}
@@ -232,7 +241,7 @@ func MakeCreateHandler(cfg *types.Config, kubeClientset kubernetes.Interface) gi
 		if uid != cfg.Username {
 			policyAttempted = true
 			if err := storageClient.SetPolicies(bucket); err != nil {
-				cleanupBucket("policy creation failure")
+				rollbackNewBucket(storageClient, s3Client, bucket, bucketCreatedByUs, policyAttempted, "policy creation failure")
 				c.String(http.StatusInternalServerError, fmt.Sprintf("Error creating policies for bucket: %v", err))
 				return
 			}
