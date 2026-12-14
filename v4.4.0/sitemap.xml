@@ -69,6 +69,10 @@
          <lastmod>2026-12-14</lastmod>
     </url>
     <url>
+         <loc>https://docs.oscar.grycap.net/latest/v4.4.0/footprint-overhead/</loc>
+         <lastmod>2026-12-14</lastmod>
+    </url>
+    <url>
          <loc>https://docs.oscar.grycap.net/latest/v4.4.0/hands-on-deploy-execute/</loc>
          <lastmod>2026-12-14</lastmod>
     </url>
@@ -150,10 +154,6 @@
     </url>
     <url>
          <loc>https://docs.oscar.grycap.net/latest/v4.4.0/oscar-service/</loc>
-         <lastmod>2026-12-14</lastmod>
-    </url>
-    <url>
-         <loc>https://docs.oscar.grycap.net/latest/v4.4.0/performance-scalability/</loc>
          <lastmod>2026-12-14</lastmod>
     </url>
     <url>
