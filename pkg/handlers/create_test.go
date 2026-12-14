@@ -193,7 +193,7 @@ func TestMakeCreateHandler(t *testing.T) {
 		c.Set("multitenancyConfig", auth.NewMultitenancyConfig(kubeClientset, "somelonguid@egi.eu"))
 		c.Next()
 	})
-	r.POST("/system/services", MakeCreateHandler(&cfg, back))
+	r.POST("/system/services", MakeCreateHandler(&cfg, kubeClientset, back))
 
 	scenarios := []struct {
 		name           string
@@ -292,7 +292,7 @@ func TestMakeCreateHandlerRejectsClientNamespace(t *testing.T) {
 				c.Set("multitenancyConfig", auth.NewMultitenancyConfig(kubeClientset, "owner@example.com"))
 				c.Next()
 			})
-			r.POST("/system/services", MakeCreateHandler(cfg, back))
+			r.POST("/system/services", MakeCreateHandler(cfg, kubeClientset, back))
 
 			body := fmt.Sprintf(`{"name":"svc","image":"img","script":"echo test","namespace":%q,"environment":{"secrets":{"key":"value"}}}`, namespace)
 			req := httptest.NewRequest(http.MethodPost, "/system/services", strings.NewReader(body))
@@ -347,7 +347,7 @@ func TestMakeCreateHandlerWebhookError(t *testing.T) {
 		c.Set("multitenancyConfig", auth.NewMultitenancyConfig(kubeClientset, "owner@example.com"))
 		c.Next()
 	})
-	r.POST("/system/services", MakeCreateHandler(&cfg, back))
+	r.POST("/system/services", MakeCreateHandler(&cfg, kubeClientset, back))
 
 	body := strings.NewReader(`{"name":"svc","image":"img","script":"echo","mount":{"storage_provider":"minio","path":"test/mount"},"visibility":"public"}`)
 	req := httptest.NewRequest(http.MethodPost, "/system/services", body)
@@ -423,7 +423,7 @@ func TestMakeCreateHandlerVolumeFlows(t *testing.T) {
 			c.Set("multitenancyConfig", auth.NewMultitenancyConfig(kubeClientset, "owner@example.com"))
 			c.Next()
 		})
-		r.POST("/system/services", MakeCreateHandler(cfg, back))
+		r.POST("/system/services", MakeCreateHandler(cfg, kubeClientset, back))
 		return r
 	}
 
@@ -837,7 +837,7 @@ func newServiceQuotaTestRouter(cfg *types.Config, back *backends.FakeBackend, ku
 		c.Set("multitenancyConfig", auth.NewMultitenancyConfig(kubeClientset, user))
 		c.Next()
 	})
-	router.POST("/system/services", MakeCreateHandler(cfg, back))
+	router.POST("/system/services", MakeCreateHandler(cfg, kubeClientset, back))
 	return router
 }
 
@@ -1210,9 +1210,10 @@ func TestMakeCreateHandlerInvalidBody(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	back := backends.MakeFakeBackend()
 	cfg := &types.Config{MinIOProvider: &types.MinIOProvider{}}
+	client := testclient.NewSimpleClientset()
 
 	r := gin.New()
-	r.POST("/system/services", MakeCreateHandler(cfg, back))
+	r.POST("/system/services", MakeCreateHandler(cfg, client, back))
 
 	req := httptest.NewRequest(http.MethodPost, "/system/services", strings.NewReader("{invalid json"))
 	req.Header.Set("Content-Type", "application/json")

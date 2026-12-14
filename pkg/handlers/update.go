@@ -29,6 +29,7 @@ import (
 	"github.com/grycap/oscar/v4/pkg/utils"
 	"github.com/grycap/oscar/v4/pkg/utils/auth"
 	"k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/client-go/kubernetes"
 )
 
 // MakeUpdateHandler godoc
@@ -43,11 +44,13 @@ import (
 // @Failure 401 {string} string "Unauthorized"
 // @Failure 403 {string} string "Forbidden"
 // @Failure 404 {string} string "Not Found"
+// @Failure 422 {string} string "Unprocessable Entity (insufficient cluster CPU)"
+// @Failure 507 {string} string "Insufficient Storage (insufficient cluster memory)"
 // @Failure 500 {string} string "Internal Server Error"
 // @Security BasicAuth
 // @Security BearerAuth
 // @Router /system/services [put]
-func MakeUpdateHandler(cfg *types.Config, back types.ServerlessBackend) gin.HandlerFunc {
+func MakeUpdateHandler(cfg *types.Config, kubeClientset kubernetes.Interface, back types.ServerlessBackend) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		var provName string
 		var newService types.Service
@@ -77,6 +80,14 @@ func MakeUpdateHandler(cfg *types.Config, back types.ServerlessBackend) gin.Hand
 
 		// Check service values and set defaults
 		checkValues(&newService, cfg)
+
+		// Reject the request before modifying any resource when the cluster
+		// could never provide the CPU or memory requested by the service.
+		if status, msg := checkServiceClusterResources(c.Request.Context(), kubeClientset, &newService); status != 0 {
+			createLogger.Printf("service %s update rejected: %s", newService.Name, msg)
+			c.String(status, msg)
+			return
+		}
 		utils.ApplyFederation(&newService)
 		if err := utils.ValidateVolumeConfig(newService.Name, newService.Volume); err != nil {
 			c.String(http.StatusBadRequest, fmt.Sprintf("The service specification is not valid: %v", err))

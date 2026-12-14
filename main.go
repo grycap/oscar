@@ -119,7 +119,7 @@ func main() {
 	system.PUT("/config", handlers.MakeConfigUpdateHandler(cfg, kubeClientset))
 
 	// CRUD Services
-	system.POST("/services", handlers.MakeCreateHandler(cfg, back))
+	system.POST("/services", handlers.MakeCreateHandler(cfg, kubeClientset, back))
 	system.GET("/services", handlers.MakeListHandler(back, kubeClientset, cfg))
 	system.GET("/services/:serviceName", handlers.MakeReadHandler(back, kubeClientset, cfg))
 	system.GET("/services/:serviceName/deployment", handlers.MakeGetDeploymentStatusHandler(back, kubeClientset, cfg))
@@ -127,7 +127,7 @@ func main() {
 	system.POST("/services/:serviceName/stop", handlers.MakeStopExposedServiceHandler(back, kubeClientset, cfg))
 	system.POST("/services/:serviceName/start", handlers.MakeStartExposedServiceHandler(back, kubeClientset, cfg))
 	system.POST("/services/:serviceName/restart", handlers.MakeRestartExposedServiceHandler(back, kubeClientset, cfg))
-	system.PUT("/services", handlers.MakeUpdateHandler(cfg, back))
+	system.PUT("/services", handlers.MakeUpdateHandler(cfg, kubeClientset, back))
 	system.DELETE("/services/:serviceName", handlers.MakeDeleteHandler(cfg, back))
 
 	// CRUD Replicas (federation)
