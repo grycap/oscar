@@ -35,6 +35,7 @@ import (
 	"github.com/grycap/oscar/v4/pkg/utils"
 	"github.com/grycap/oscar/v4/pkg/utils/auth"
 	k8sErrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/client-go/kubernetes"
 )
 
 const (
@@ -59,11 +60,13 @@ var createLogger = log.New(os.Stdout, "[CREATE-HANDLER] ", log.Flags())
 // @Success 201 {string} string "Created"
 // @Failure 400 {string} string "Bad Request"
 // @Failure 401 {string} string "Unauthorized"
+// @Failure 422 {string} string "Unprocessable Entity (insufficient cluster CPU)"
+// @Failure 507 {string} string "Insufficient Storage (insufficient cluster memory)"
 // @Failure 500 {string} string "Internal Server Error"
 // @Security BasicAuth
 // @Security BearerAuth
 // @Router /system/services [post]
-func MakeCreateHandler(cfg *types.Config, back types.ServerlessBackend) gin.HandlerFunc {
+func MakeCreateHandler(cfg *types.Config, kubeClientset kubernetes.Interface, back types.ServerlessBackend) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		var service types.Service
 		isAdminUser := false
@@ -105,6 +108,14 @@ func MakeCreateHandler(cfg *types.Config, back types.ServerlessBackend) gin.Hand
 
 		// Check service values and set defaults
 		checkValues(&service, cfg)
+
+		// Reject the request before creating any resource when the cluster
+		// could never provide the CPU or memory requested by the service.
+		if status, msg := checkServiceClusterResources(c.Request.Context(), kubeClientset, &service); status != 0 {
+			createLogger.Printf("service %s rejected: %s", service.Name, msg)
+			c.String(status, msg)
+			return
+		}
 		if err := utils.ValidateVolumeConfig(service.Name, service.Volume); err != nil {
 			c.String(http.StatusBadRequest, fmt.Sprintf("The service specification is not valid: %v", err))
 			return
