@@ -76,8 +76,8 @@ func ValidateAllowedImageRepositories(allowed []string) []string {
 // "linuxserver/code-server").
 //
 // Entries with an explicit registry keep the remaining path as-is, so
-// "docker.io/ai4oshub" matches images "ai4oshub/app:tag" and
-// "docker.io/ai4oshub/app:tag" without the implicit Docker Hub library
+// "docker.io/grycap" matches images "grycap/app:tag" and
+// "docker.io/grycap/app:tag" without the implicit Docker Hub library
 // repository being injected. Unqualified entries default to Docker Hub and
 // follow Docker Hub image naming: "ubuntu" becomes "library/ubuntu", while
 // "linuxserver/code-server" stays "linuxserver/code-server".
