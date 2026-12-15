@@ -18,6 +18,7 @@ package utils
 
 import (
 	"context"
+	stderrors "errors"
 	"fmt"
 	"log"
 	"regexp"
@@ -34,6 +35,14 @@ import (
 const (
 	secretUserPrefix = "secret-user"
 )
+
+// ErrSecretKeyNotFound indicates that one of the requested keys does not
+// exist in the secret.
+var ErrSecretKeyNotFound = fmt.Errorf("secret key not found")
+
+// ErrSecretKeyAlreadyExists indicates that one of the requested keys already
+// exists in the secret.
+var ErrSecretKeyAlreadyExists = stderrors.New("secret key already exists")
 
 func CreateSecret(secretName string, namespace string, secretData map[string]string, kubeClientset kubernetes.Interface, labels map[string]string) error {
 	secret := getPodSecretSpec(secretName, secretData, namespace, labels)
@@ -110,6 +119,103 @@ func MergeSecretData(secretName string, namespace string, secretData map[string]
 	secret.StringData = nil
 
 	_, err = kubeClientset.CoreV1().Secrets(namespace).Update(context.TODO(), secret, metav1.UpdateOptions{})
+	return err
+}
+
+// CreateSecretData adds the given key-value pairs to the secret with the
+// given name and namespace without overwriting existing keys. The secret is
+// created if it does not exist. If any of the requested keys already exists
+// in the secret, no key is stored and ErrSecretKeyAlreadyExists is returned.
+func CreateSecretData(secretName string, namespace string, secretData map[string]string, kubeClientset kubernetes.Interface, labels map[string]string) error {
+	secret, err := kubeClientset.CoreV1().Secrets(namespace).Get(context.TODO(), secretName, metav1.GetOptions{})
+	if err != nil {
+		if !errors.IsNotFound(err) {
+			return err
+		}
+		return CreateSecret(secretName, namespace, secretData, kubeClientset, labels)
+	}
+
+	for key := range secretData {
+		if _, found := secret.Data[key]; found {
+			return fmt.Errorf("%w: %s", ErrSecretKeyAlreadyExists, key)
+		}
+	}
+
+	if secret.Data == nil {
+		secret.Data = map[string][]byte{}
+	}
+	for k, v := range secretData {
+		secret.Data[k] = []byte(v)
+	}
+	secret.StringData = nil
+
+	_, err = kubeClientset.CoreV1().Secrets(namespace).Update(context.TODO(), secret, metav1.UpdateOptions{})
+	return err
+}
+
+// UpdateExistingSecretData updates the values of the given keys in the
+// secret with the given name and namespace. The secret and every key must
+// already exist, otherwise the operation fails and no value is stored.
+func UpdateExistingSecretData(secretName string, namespace string, secretData map[string]string, kubeClientset kubernetes.Interface) error {
+	secret, err := kubeClientset.CoreV1().Secrets(namespace).Get(context.TODO(), secretName, metav1.GetOptions{})
+	if err != nil {
+		return err
+	}
+
+	for key := range secretData {
+		if _, found := secret.Data[key]; !found {
+			return fmt.Errorf("%w: %s", ErrSecretKeyNotFound, key)
+		}
+	}
+
+	if secret.Data == nil {
+		secret.Data = map[string][]byte{}
+	}
+	for k, v := range secretData {
+		secret.Data[k] = []byte(v)
+	}
+	secret.StringData = nil
+
+	_, err = kubeClientset.CoreV1().Secrets(namespace).Update(context.TODO(), secret, metav1.UpdateOptions{})
+	return err
+}
+
+// DeleteSecretData removes the given keys from the secret with the given
+// name and namespace. If all the keys of the secret are removed, the secret
+// itself is deleted. Keys that do not exist in the secret are reported with
+// ErrSecretKeyNotFound.
+func DeleteSecretData(secretName string, namespace string, keys []string, kubeClientset kubernetes.Interface) error {
+	seen := make(map[string]struct{}, len(keys))
+	unique := make([]string, 0, len(keys))
+	for _, key := range keys {
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		seen[key] = struct{}{}
+		unique = append(unique, key)
+	}
+
+	secret, err := kubeClientset.CoreV1().Secrets(namespace).Get(context.TODO(), secretName, metav1.GetOptions{})
+	if err != nil {
+		return err
+	}
+
+	for _, key := range unique {
+		if _, found := secret.Data[key]; !found {
+			return fmt.Errorf("%w: %s", ErrSecretKeyNotFound, key)
+		}
+		delete(secret.Data, key)
+	}
+
+	if len(secret.Data) == 0 {
+		err = kubeClientset.CoreV1().Secrets(namespace).Delete(context.TODO(), secretName, metav1.DeleteOptions{})
+	} else {
+		_, err = kubeClientset.CoreV1().Secrets(namespace).Update(context.TODO(), secret, metav1.UpdateOptions{})
+	}
+	if err != nil && errors.IsNotFound(err) {
+		// The secret may have been deleted in the meantime.
+		return nil
+	}
 	return err
 }
 

@@ -145,7 +145,9 @@ func main() {
 	}
 	// Service secrets
 	system.GET("/secrets", handlers.MakeGetSecretsHandler(back, kubeClientset, cfg))
+	system.POST("/secrets", handlers.MakeCreateSecretsHandler(back, kubeClientset, cfg))
 	system.PUT("/secrets", handlers.MakeUpdateSecretsHandler(back, kubeClientset, cfg))
+	system.DELETE("/secrets", handlers.MakeDeleteSecretsHandler(back, kubeClientset, cfg))
 	// CRUD Buckets
 	system.POST("/buckets", buckets.MakeCreateHandler(cfg, kubeClientset))
 	system.GET("/buckets", buckets.MakeListHandler(cfg))

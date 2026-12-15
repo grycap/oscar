@@ -39,11 +39,24 @@ redeploying the service:
   responds with `404 Not Found` if the user has no secret yet.
 - `GET /system/secrets?key=API_KEY` returns the value of a secret key stored in
   the current user's secret (404 if it does not exist).
-- `PUT /system/secrets` merges the given key-value pairs into the current
-  user's secret: existing keys not present in the request are preserved and
-  missing keys are created. The secrets are provided as a JSON object and the
+- `POST /system/secrets` adds new secret keys to the current user's secret,
+  creating the secret if it does not exist. The secrets are provided as a
+  JSON object and the response is `204 No Content` on success. The request
+  is rejected with `409 Conflict` if any of the requested keys already
+  exists in the secret, so none of the keys are stored.
+- `PUT /system/secrets` updates the values of the given secret keys in the
+  current user's secret: the user's secret and every given key must already
+  exist, otherwise the request is rejected with `404 Not Found` and no
+  value is stored. The secrets are provided as a JSON object and the
   response is `204 No Content` on success. The request is rejected with
   `400 Bad Request`
+- `DELETE /system/secrets?key=API_KEY` removes the secret keys stored in the
+  current user's secret (the `key` parameter can be repeated to remove
+  several keys at once). The response is `204 No Content` on success and
+  `404 Not Found` if the user has no secret or any of the requested keys is
+  not stored in it. When the last key is removed, the secret itself is
+  deleted. Without the `key` parameter the request is rejected with
+  `400 Bad Request`. The request is rejected with
 
 The service read and list endpoints (`GET /system/services` and
 `GET /system/services/{service}`) also include the `environment.secrets` field
@@ -65,6 +78,20 @@ curl -X PUT "https://oscar-cluster-remote/system/secrets" \
      -H "Authorization: Bearer YOUR_TOKEN" \
      -H "Content-Type: application/json" \
      -d '{"API_KEY":"new-value","ANOTHER_KEY":"another-value"}'
+
+# Create secrets of the current user (fails with 409 Conflict if a key already exists)
+curl -X POST "https://oscar-cluster-remote/system/secrets" \
+     -H "Authorization: Bearer YOUR_TOKEN" \
+     -H "Content-Type: application/json" \
+     -d '{"API_KEY":"new-value","ANOTHER_KEY":"another-value"}'
+
+# Remove a secret key of the current user
+curl -X DELETE -H "Authorization: Bearer YOUR_TOKEN" \
+     "https://oscar-cluster-remote/system/secrets?key=API_KEY"
+
+# Remove several secret keys of the current user at once
+curl -X DELETE -H "Authorization: Bearer YOUR_TOKEN" \
+     "https://oscar-cluster-remote/system/secrets?key=API_KEY&key=ANOTHER_KEY"
 
 
 > ❗️

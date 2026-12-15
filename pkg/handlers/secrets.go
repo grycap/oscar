@@ -17,6 +17,7 @@ limitations under the License.
 package handlers
 
 import (
+	"errors"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
@@ -81,10 +82,10 @@ func MakeGetSecretsHandler(back types.ServerlessBackend, kubeClientset kubernete
 
 // MakeUpdateSecretsHandler godoc
 // @Summary Update user secrets
-// @Description Merge the given key-value pairs into the current user secret. Keys that do not exist yet are created and keys not present in the request are preserved.
+// @Description Update the values of the given secret keys of the current user. The current user's secret and every requested key must already exist, otherwise the request fails and no value is stored.
 // @Tags secrets
 // @Accept json
-// @Param secrets body map[string]string true "Secrets to merge"
+// @Param secrets body map[string]string true "Secrets to update"
 // @Success 204
 // @Failure 400 {string} string "Bad Request"
 // @Failure 401 {string} string "Unauthorized"
@@ -112,12 +113,64 @@ func MakeUpdateSecretsHandler(back types.ServerlessBackend, kubeClientset kubern
 
 		namespace := utils.BuildUserNamespace(cfg, uid)
 		secretName := utils.SecretUserName(cfg, uid)
-		if err := utils.MergeSecretData(secretName, namespace, req, kubeClientset, map[string]string{
+		err := utils.UpdateExistingSecretData(secretName, namespace, req, kubeClientset)
+		if err != nil {
+			if apierrors.IsNotFound(err) || errors.Is(err, utils.ErrSecretKeyNotFound) {
+				c.Status(http.StatusNotFound)
+				return
+			}
+			c.String(http.StatusInternalServerError, err.Error())
+			return
+		}
+
+		c.Status(http.StatusNoContent)
+	}
+}
+
+// MakeCreateSecretsHandler godoc
+// @Summary Create user secrets
+// @Description Add new secret keys to the current user's secret without overwriting existing keys. The secret is created if it does not exist. If any of the requested keys already exists, the request is rejected and no key is stored.
+// @Tags secrets
+// @Accept json
+// @Param secrets body map[string]string true "Secrets to create"
+// @Success 204
+// @Failure 400 {string} string "Bad Request"
+// @Failure 401 {string} string "Unauthorized"
+// @Failure 409 {string} string "Conflict"
+// @Failure 500 {string} string "Internal Server Error"
+// @Security BasicAuth
+// @Security BearerAuth
+// @Router /system/secrets [post]
+func MakeCreateSecretsHandler(back types.ServerlessBackend, kubeClientset kubernetes.Interface, cfg *types.Config) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		uid, ok := getUIDFromRequest(c)
+		if !ok {
+			return
+		}
+
+		var req map[string]string
+		if err := c.ShouldBindJSON(&req); err != nil {
+			c.String(http.StatusBadRequest, "The secret specification is not valid: %v", err)
+			return
+		}
+		if len(req) == 0 {
+			c.String(http.StatusBadRequest, "The secret specification must include at least one key")
+			return
+		}
+
+		namespace := utils.BuildUserNamespace(cfg, uid)
+		secretName := utils.SecretUserName(cfg, uid)
+		err := utils.CreateSecretData(secretName, namespace, req, kubeClientset, map[string]string{
 			types.ServiceLabelKey:    secretName,
 			types.OwnerUserLabelKey:  uid,
 			types.NamespaceLabelKey:  namespace,
 			types.SecretTypeLabelKey: types.IsolationLevelUser,
-		}); err != nil {
+		})
+		if err != nil {
+			if errors.Is(err, utils.ErrSecretKeyAlreadyExists) {
+				c.String(http.StatusConflict, err.Error())
+				return
+			}
 			c.String(http.StatusInternalServerError, err.Error())
 			return
 		}
@@ -140,4 +193,46 @@ func getUIDFromRequest(c *gin.Context) (string, bool) {
 		}
 	}
 	return uid, true
+}
+
+// MakeDeleteSecretsHandler godoc
+// @Summary Delete user secret keys
+// @Description Remove the given secret keys from the current user's secret. If all the keys of the secret are removed, the secret itself is deleted.
+// @Tags secrets
+// @Param key query string true "Secret key to remove"
+// @Success 204
+// @Failure 400 {string} string "Bad Request"
+// @Failure 401 {string} string "Unauthorized"
+// @Failure 404 {string} string "Not Found"
+// @Failure 500 {string} string "Internal Server Error"
+// @Security BasicAuth
+// @Security BearerAuth
+// @Router /system/secrets [delete]
+func MakeDeleteSecretsHandler(back types.ServerlessBackend, kubeClientset kubernetes.Interface, cfg *types.Config) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		uid, ok := getUIDFromRequest(c)
+		if !ok {
+			return
+		}
+
+		keys := c.QueryArray("key")
+		if len(keys) == 0 {
+			c.String(http.StatusBadRequest, "the key query parameter is required")
+			return
+		}
+
+		namespace := utils.BuildUserNamespace(cfg, uid)
+		secretName := utils.SecretUserName(cfg, uid)
+		err := utils.DeleteSecretData(secretName, namespace, keys, kubeClientset)
+		if err != nil {
+			if apierrors.IsNotFound(err) || errors.Is(err, utils.ErrSecretKeyNotFound) {
+				c.Status(http.StatusNotFound)
+				return
+			}
+			c.String(http.StatusInternalServerError, err.Error())
+			return
+		}
+
+		c.Status(http.StatusNoContent)
+	}
 }
