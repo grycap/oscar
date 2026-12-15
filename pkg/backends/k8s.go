@@ -440,9 +440,9 @@ func checkAdditionalConfig(configName string, configNamespace string, service ty
 	}
 	imageRepo := image.Context()
 	for _, allowedRepo := range repositories {
-		if imageRepo.RegistryStr() == allowedRepo.RegistryStr() &&
-			(imageRepo.RepositoryStr() == allowedRepo.RepositoryStr() ||
-				strings.HasPrefix(imageRepo.RepositoryStr(), allowedRepo.RepositoryStr()+"/")) {
+		if imageRepo.RegistryStr() == allowedRepo.registry &&
+			(imageRepo.RepositoryStr() == allowedRepo.repository ||
+				strings.HasPrefix(imageRepo.RepositoryStr(), allowedRepo.repository+"/")) {
 			return nil
 		}
 	}

@@ -34,12 +34,12 @@ func TestCheckAdditionalConfigImageRepositories(t *testing.T) {
 		{"specific repository allows descendants", `["ghcr.io/grycap"]`, "ghcr.io/grycap/team/app:latest", true},
 		{"empty policy is unrestricted", `[]`, "bgeedb/bgee_r", true},
 		{"malformed image cannot pass", `["ghcr.io/grycap"]`, "ghcr.io/grycap/BadImage", false},
-		{"malformed configured repository is skipped", `["grycap"]`, "ghcr.io/grycap/imagemagick", true},
+		{"unqualified entry defaults to docker hub library image", `["grycap"]`, "ghcr.io/grycap/imagemagick", false},
 		{"empty configured repository is skipped", `[""]`, "ghcr.io/grycap/imagemagick", true},
 		{"invalid entry after matching entry does not block", `["ghcr.io/grycap",""]`, "ghcr.io/grycap/imagemagick", true},
 		{"mixed allowlist allows image matching a valid entry", `["ghcr.io/grycap","test/test","test"]`, "ghcr.io/grycap/imagemagick:latest", true},
 		{"mixed allowlist rejects image not in valid entries", `["ghcr.io/grycap","test/test","test"]`, "evil.example/payload:latest", false},
-		{"fully invalid allowlist disables restriction", `["test/test","grycap",""]`, "evil.example/payload:latest", true},
+		{"unqualified entries restrict images to docker hub", `["test/test","grycap",""]`, "evil.example/payload:latest", false},
 		{"invalid policy JSON", `["ghcr.io/grycap"`, "ghcr.io/grycap/imagemagick", false},
 		{"null policy is not an empty allowlist", `null`, "ghcr.io/grycap/imagemagick", false},
 	}
@@ -72,5 +72,48 @@ func TestCheckAdditionalConfigReadErrors(t *testing.T) {
 	})
 	if err := checkAdditionalConfig(ConfigMapNameOSCAR, "oscar-svc", types.Service{Image: "any/image"}, cfg, client); err == nil {
 		t.Fatal("ConfigMap read failure must not disable image policy")
+	}
+}
+
+// TestCheckAdditionalConfigAI4EOSCAllowlist covers the allowlist entries
+// reported in the ai4eosc cluster: all of them must be accepted and must
+// match FDL images that omit the docker.io registry in the image field.
+func TestCheckAdditionalConfigAI4EOSCAllowlist(t *testing.T) {
+	cfg := &types.Config{Namespace: "oscar", AdditionalConfigPath: "config.yaml"}
+	tests := []struct {
+		name    string
+		policy  string
+		image   string
+		allowed bool
+	}{
+		{"ghcr owner entry", `["ghcr.io/grycap"]`, "ghcr.io/grycap/open-webui/app:1.0", true},
+		{"quay owner entry", `["quay.io/docling-project"]`, "quay.io/docling-project/parse:latest", true},
+		{"docker.io owner entry matches explicit registry image", `["docker.io/ai4oshub"]`, "docker.io/ai4oshub/model:1", true},
+		{"docker.io owner entry matches implicit registry image", `["docker.io/ai4oshub"]`, "ai4oshub/model:1", true},
+		{"docker.io owner entry does not match same-prefix repository", `["docker.io/ai4oshub"]`, "docker.io/ai4oshubextra/image:1", false},
+		{"hub library image entry matches unqualified image", `["docker.io/library/ubuntu"]`, "ubuntu:22.04", true},
+		{"hub library image entry matches explicit registry image", `["docker.io/library/ubuntu"]`, "docker.io/library/ubuntu:22.04", true},
+		{"tag on allowlist entry is ignored", `["linuxserver/code-server:4.146.0"]`, "linuxserver/code-server:4.146.0", true},
+		{"tag on allowlist entry matches other tags of the repository", `["linuxserver/code-server:4.146.0"]`, "linuxserver/code-server:1.0", true},
+		{"ghcr owner entry from report", `["ghcr.io/open-webui"]`, "ghcr.io/open-webui/open-webui:0.3.5", true},
+		{"docker.io owner entry allows descendant images", `["docker.io/bgeedb"]`, "docker.io/bgeedb/bgee_r:latest", true},
+		{"docker.io owner entry allows unqualified image", `["docker.io/bgeedb"]`, "bgeedb/bgee_r:latest", true},
+		{"docker.io owner entry does not allow unrelated repository", `["docker.io/bgeedb"]`, "docker.io/bgeedbad/image:1", false},
+		{"full ai4eosc allowlist allows ubuntu image without registry", `["ghcr.io/grycap","quay.io/docling-project","docker.io/ai4oshub","ai4oshub/","docker.io/library/ubuntu","linuxserver/code-server:4.146.0","ghcr.io/open-webui","docker.io/bgeedb"]`, "ubuntu:22.04", true},
+		{"full ai4eosc allowlist allows hub owner image without registry", `["ghcr.io/grycap","quay.io/docling-project","docker.io/ai4oshub","ai4oshub/","docker.io/library/ubuntu","linuxserver/code-server:4.146.0","ghcr.io/open-webui","docker.io/bgeedb"]`, "ai4oshub/model:1", true},
+		{"full ai4eosc allowlist rejects image outside the list", `["ghcr.io/grycap","quay.io/docling-project","docker.io/ai4oshub","ai4oshub/","docker.io/library/ubuntu","linuxserver/code-server:4.146.0","ghcr.io/open-webui","docker.io/bgeedb"]`, "evil.example/payload:1", false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			client := fake.NewSimpleClientset(&v1.ConfigMap{
+				ObjectMeta: metav1.ObjectMeta{Name: cfg.AdditionalConfigPath, Namespace: cfg.Namespace},
+				Data:       map[string]string{types.AIR: tt.policy},
+			})
+			err := checkAdditionalConfig(ConfigMapNameOSCAR, "oscar-svc", types.Service{Image: tt.image}, cfg, client)
+			if (err == nil) != tt.allowed {
+				t.Fatalf("image %q with policy %s: got error %v, want allowed=%v", tt.image, tt.policy, err, tt.allowed)
+			}
+		})
 	}
 }
