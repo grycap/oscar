@@ -23,6 +23,8 @@ import (
 	"os"
 	"strings"
 
+	"github.com/aws/aws-sdk-go/aws/awserr"
+	"github.com/aws/aws-sdk-go/service/s3"
 	"github.com/gin-gonic/gin"
 	objectstorage "github.com/grycap/oscar/v4/pkg/backends/object_storage"
 	"github.com/grycap/oscar/v4/pkg/handlers"
@@ -38,7 +40,40 @@ const (
 
 // Custom logger
 var createLogger = log.New(os.Stdout, "[CREATE-BUCKETS-HANDLER] ", log.Flags())
-var isAdminUser = false
+
+// rollbackNewBucket undoes a bucket that was just created when a subsequent
+// configuration step (tagging, quota, policies) fails. It prevents orphaned,
+// owner-less buckets from escaping the quota count (FR-008/FR-022).
+//
+// Safety rules:
+//   - If bucketCreatedByUs is false the bucket pre-existed; rollback is skipped.
+//   - If policyAttempted is true, UnsetPolicies runs first. If that fails the
+//     bucket is NOT deleted (fail-closed) so the name is not released with
+//     stale ARN grants still attached.
+func rollbackNewBucket(
+	storageClient *types.MinIOAdminClient,
+	s3Client *s3.S3,
+	bucket types.MinIOBucket,
+	bucketCreatedByUs bool,
+	policyAttempted bool,
+	reason string,
+) {
+	if !bucketCreatedByUs {
+		createLogger.Printf("Skipping rollback for pre-existing bucket '%s' after %s", bucket.BucketName, reason)
+		return
+	}
+	if policyAttempted {
+		if unsetErr := storageClient.UnsetPolicies(bucket); unsetErr != nil {
+			createLogger.Printf("Rollback: failed to unset policies for bucket '%s': %v — aborting deletion to prevent stale grants", bucket.BucketName, unsetErr)
+			return
+		}
+	}
+	if delErr := storageClient.DeleteBucket(s3Client, bucket.BucketName); delErr != nil {
+		createLogger.Printf("Rollback failed for bucket '%s' after %s: %v", bucket.BucketName, reason, delErr)
+	} else {
+		createLogger.Printf("Rolled back bucket '%s' after %s", bucket.BucketName, reason)
+	}
+}
 
 // MakeCreateHandler godoc
 // @Summary Create bucket
@@ -65,7 +100,10 @@ func MakeCreateHandler(cfg *types.Config, kubeClientset kubernetes.Interface) gi
 			c.String(http.StatusBadRequest, fmt.Sprintf("The Bucket specification is not valid: %v", err))
 			return
 		}
-		isAdminUser = false
+		// Determine admin status from the request — request-scoped, not shared
+		// across goroutines. A request is considered admin (basic-auth) when the
+		// Authorization header does not carry a Bearer token.
+		isAdminUser := false
 		uid = cfg.Name
 
 		authHeader := c.GetHeader("Authorization")
@@ -125,10 +163,48 @@ func MakeCreateHandler(cfg *types.Config, kubeClientset kubernetes.Interface) gi
 				return
 			}
 		}
-		if err := objectStorageIAM.GetClient(c.Request.Context()).CreateS3Path(s3Client, splitPath, false); err != nil {
-			c.String(http.StatusBadRequest, fmt.Sprintf("Error creating bucket with name '%s': %v", splitPath[0], err))
-			return
+		storageClient := objectStorageIAM.GetClient(c.Request.Context())
+
+		// Determine whether we actually created the bucket so rollback only
+		// deletes what this request made. We probe with CreateBucket directly
+		// instead of a pre-flight HeadBucket (which has a TOCTOU race under
+		// concurrent requests). BucketAlreadyOwnedByYou means the bucket
+		// existed before this call; any other error propagates.
+		bucketCreatedByUs := false
+		_, createErr := s3Client.CreateBucket(&s3.CreateBucketInput{
+			Bucket: &splitPath[0],
+		})
+		if createErr != nil {
+			if aerr, ok := createErr.(awserr.Error); ok {
+				switch aerr.Code() {
+				case s3.ErrCodeBucketAlreadyOwnedByYou:
+					// Bucket pre-existed — safe to continue, but we must not
+					// delete it on rollback.
+				case s3.ErrCodeBucketAlreadyExists:
+					c.String(http.StatusBadRequest, fmt.Sprintf("Error creating bucket with name '%s': bucket already exists", splitPath[0]))
+					return
+				default:
+					c.String(http.StatusBadRequest, fmt.Sprintf("Error creating bucket with name '%s': %v", splitPath[0], createErr))
+					return
+				}
+			} else {
+				c.String(http.StatusBadRequest, fmt.Sprintf("Error creating bucket with name '%s': %v", splitPath[0], createErr))
+				return
+			}
+		} else {
+			bucketCreatedByUs = true
 		}
+
+		// If the path includes a subfolder, create it inside the bucket.
+		if len(splitPath) >= 2 {
+			if err := storageClient.CreateS3Path(s3Client, splitPath, true); err != nil {
+				rollbackNewBucket(storageClient, s3Client, bucket, bucketCreatedByUs, false, "subfolder creation failure")
+				c.String(http.StatusBadRequest, fmt.Sprintf("Error creating folder in bucket '%s': %v", splitPath[0], err))
+				return
+			}
+		}
+
+		policyAttempted := false
 
 		ownerName := "oscar"
 		if !isAdminUser {
@@ -146,12 +222,14 @@ func MakeCreateHandler(cfg *types.Config, kubeClientset kubernetes.Interface) gi
 		// Bucket metadata for filtering
 		tags := utils.BucketTags(bucket, ownerName)
 
-		if err := objectStorageIAM.GetClient(c.Request.Context()).SetTags(splitPath[0], tags); err != nil {
+		if err := storageClient.SetTags(splitPath[0], tags); err != nil {
+			rollbackNewBucket(storageClient, s3Client, bucket, bucketCreatedByUs, policyAttempted, "tagging failure")
 			c.String(http.StatusBadRequest, fmt.Sprintf("Error tagging bucket: %v", err))
 			return
 		}
 		if minIOQuota != nil && minIOQuota.StoragePerBucket != "" {
-			if err := objectStorageIAM.GetClient(c.Request.Context()).SetBucketStorageQuota(splitPath[0], minIOQuota.StoragePerBucket); err != nil {
+			if err := storageClient.SetBucketStorageQuota(splitPath[0], minIOQuota.StoragePerBucket); err != nil {
+				rollbackNewBucket(storageClient, s3Client, bucket, bucketCreatedByUs, policyAttempted, "storage quota failure")
 				c.String(http.StatusInternalServerError, fmt.Sprintf("Error setting bucket quota: %v", err))
 				return
 			}
@@ -161,8 +239,9 @@ func MakeCreateHandler(cfg *types.Config, kubeClientset kubernetes.Interface) gi
 			bucket.Visibility = types.PRIVATE
 		}
 		if uid != cfg.Username {
-			err := objectStorageIAM.GetClient(c.Request.Context()).SetPolicies(bucket)
-			if err != nil {
+			policyAttempted = true
+			if err := storageClient.SetPolicies(bucket); err != nil {
+				rollbackNewBucket(storageClient, s3Client, bucket, bucketCreatedByUs, policyAttempted, "policy creation failure")
 				c.String(http.StatusInternalServerError, fmt.Sprintf("Error creating policies for bucket: %v", err))
 				return
 			}
