@@ -226,13 +226,11 @@ func (k KserveInference) getConteinerName() string {
 	return kserveISVCContainerName
 }
 
-func (k KserveInference) getRegistryImages() []string {
+func (k KserveInference) getModelSources() []string {
 	var images []string
+	images = append(images, k.Source)
 	if k.RuntimeImage != "" {
 		images = append(images, k.RuntimeImage)
-	}
-	if strings.Contains(k.Source, "oci://") {
-		images = append(images, strings.TrimPrefix(k.Source, "oci://"))
 	}
 	return images
 }
@@ -430,13 +428,11 @@ func (k KserveLLMInference) getConteinerName() string {
 	return kserveLLMISVCContainerName
 }
 
-func (k KserveLLMInference) getRegistryImages() []string {
+func (k KserveLLMInference) getModelSources() []string {
 	var images []string
+	images = append(images, k.Source)
 	if k.RuntimeImage != "" {
 		images = append(images, k.RuntimeImage)
-	}
-	if strings.Contains(k.Source, "oci://") {
-		images = append(images, strings.TrimPrefix(k.Source, "oci://"))
 	}
 	return images
 }

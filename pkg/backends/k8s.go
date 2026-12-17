@@ -436,10 +436,16 @@ func checkAdditionalConfig(configName string, configNamespace string, service ty
 
 	imagesToCheck := []string{service.Image}
 	if service.IsModelServing() {
-		imagesToCheck = service.ModelServing.GetRegistryImages()
+		imagesToCheck = service.ModelServing.GetModelSources()
 	}
 
 	for _, imageToCheck := range imagesToCheck {
+		if strings.HasPrefix(imageToCheck, "oci://") {
+			imageToCheck = strings.TrimPrefix(imageToCheck, "oci://")
+		} else if strings.Contains(imageToCheck, "://") {
+			return fmt.Errorf("invalid image reference %q: %w", imageToCheck, fmt.Errorf("only OCI image references are supported for image repository policy"))
+		}
+
 		image, err := name.ParseReference(imageToCheck)
 		if err != nil {
 			return fmt.Errorf("invalid image reference %q: %w", imageToCheck, err)

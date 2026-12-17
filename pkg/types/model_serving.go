@@ -48,8 +48,8 @@ type ModelServingSpec interface {
 	getClusterInternalURI(serviceName string, namespace string) string
 	// getConteinerName returns the name of the container inside the pod
 	getConteinerName() string
-	// getRegistryImages returns the list of images used by the service, including the main container image and any additional images used for sidecars or other components.
-	getRegistryImages() []string
+	// getModelSources returns the list of model sources used by the service, including the main container image and any additional images used for sidecars or other components.
+	getModelSources() []string
 
 	/*
 	* This methods are used to manage the lifecycle of the model serving service.
@@ -326,11 +326,11 @@ func (m ModelServing) GetContainerName() string {
 	return m.Spec.getConteinerName()
 }
 
-func (m ModelServing) GetRegistryImages() []string {
+func (m ModelServing) GetModelSources() []string {
 	if m.Spec == nil {
 		return nil
 	}
-	return m.Spec.getRegistryImages()
+	return m.Spec.getModelSources()
 }
 
 func (m ModelServing) GetKueueResourceList(service *Service) (corev1.ResourceList, int32, error) {

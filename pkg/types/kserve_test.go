@@ -324,13 +324,13 @@ func TestKserveGetRegistryImages(t *testing.T) {
 		{
 			name: "inference",
 			get: func(runtimeImage, source string) []string {
-				return (KserveInference{RuntimeImage: runtimeImage, Source: source}).getRegistryImages()
+				return (KserveInference{RuntimeImage: runtimeImage, Source: source}).getModelSources()
 			},
 		},
 		{
 			name: "LLM inference",
 			get: func(runtimeImage, source string) []string {
-				return (KserveLLMInference{RuntimeImage: runtimeImage, Source: source}).getRegistryImages()
+				return (KserveLLMInference{RuntimeImage: runtimeImage, Source: source}).getModelSources()
 			},
 		},
 	} {
