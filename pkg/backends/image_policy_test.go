@@ -117,3 +117,75 @@ func TestCheckAdditionalConfigAI4EOSCAllowlist(t *testing.T) {
 		})
 	}
 }
+
+func TestCheckAdditionalConfigModelServingImages(t *testing.T) {
+	cfg := &types.Config{Namespace: "oscar", AdditionalConfigPath: "config.yaml"}
+	tests := []struct {
+		name    string
+		policy  string
+		service types.Service
+		wantErr bool
+	}{
+		{
+			name:   "inference runtime image",
+			policy: `["ghcr.io/grycap"]`,
+			service: types.Service{
+				Image: "evil.example/service:latest",
+				ModelServing: &types.ModelServing{Spec: &types.KserveInference{
+					RuntimeImage: "ghcr.io/grycap/runtime:latest",
+				}},
+			},
+		},
+		{
+			name:   "inference OCI source",
+			policy: `["ghcr.io/grycap"]`,
+			service: types.Service{
+				ModelServing: &types.ModelServing{Spec: &types.KserveInference{
+					Source: "oci://ghcr.io/grycap/model:1",
+				}},
+			},
+		},
+		{
+			name:   "LLM runtime image",
+			policy: `["ghcr.io/grycap"]`,
+			service: types.Service{
+				ModelServing: &types.ModelServing{Spec: &types.KserveLLMInference{
+					RuntimeImage: "ghcr.io/grycap/llm-runtime:latest",
+				}},
+			},
+		},
+		{
+			name:   "rejects model serving images outside policy",
+			policy: `["ghcr.io/grycap"]`,
+			service: types.Service{
+				ModelServing: &types.ModelServing{Spec: &types.KserveLLMInference{
+					RuntimeImage: "evil.example/llm-runtime:latest",
+				}},
+			},
+			wantErr: true,
+		},
+		{
+			name:   "invalid model serving image",
+			policy: `["ghcr.io/grycap"]`,
+			service: types.Service{
+				ModelServing: &types.ModelServing{Spec: &types.KserveInference{
+					RuntimeImage: "ghcr.io/grycap/BadImage",
+				}},
+			},
+			wantErr: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			client := fake.NewSimpleClientset(&v1.ConfigMap{
+				ObjectMeta: metav1.ObjectMeta{Name: cfg.AdditionalConfigPath, Namespace: cfg.Namespace},
+				Data:       map[string]string{types.AIR: tt.policy},
+			})
+			err := checkAdditionalConfig(ConfigMapNameOSCAR, "oscar-svc", tt.service, cfg, client)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("got error %v, wantErr=%v", err, tt.wantErr)
+			}
+		})
+	}
+}
