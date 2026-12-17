@@ -287,32 +287,36 @@ func TestKserveLLMInferenceEqual(t *testing.T) {
 	}
 }
 
-func TestKserveGetRegistryImages(t *testing.T) {
+func TestKserveGetModelSources(t *testing.T) {
 	tests := []struct {
 		name         string
 		runtimeImage string
 		source       string
 		want         []string
 	}{
-		{name: "no registry images"},
 		{
-			name:         "runtime image only",
-			runtimeImage: "ghcr.io/grycap/runtime:latest",
-			source:       "s3://bucket/model",
-			want:         []string{"ghcr.io/grycap/runtime:latest"},
+			name:   "model source only",
+			source: "s3://bucket/model",
+			want:   []string{"s3://bucket/model"},
 		},
 		{
-			name:   "OCI source only",
+			name:         "model source and runtime image",
+			runtimeImage: "ghcr.io/grycap/runtime:latest",
+			source:       "s3://bucket/model",
+			want:         []string{"s3://bucket/model", "ghcr.io/grycap/runtime:latest"},
+		},
+		{
+			name:   "OCI model source",
 			source: "oci://ghcr.io/grycap/model:1",
-			want:   []string{"ghcr.io/grycap/model:1"},
+			want:   []string{"oci://ghcr.io/grycap/model:1"},
 		},
 		{
 			name:         "runtime image and OCI source",
 			runtimeImage: "ghcr.io/grycap/runtime:latest",
 			source:       "oci://ghcr.io/grycap/model:1",
 			want: []string{
+				"oci://ghcr.io/grycap/model:1",
 				"ghcr.io/grycap/runtime:latest",
-				"ghcr.io/grycap/model:1",
 			},
 		},
 	}
@@ -339,11 +343,11 @@ func TestKserveGetRegistryImages(t *testing.T) {
 				t.Run(tt.name, func(t *testing.T) {
 					got := modelType.get(tt.runtimeImage, tt.source)
 					if len(got) != len(tt.want) || (got == nil) != (tt.want == nil) {
-						t.Fatalf("getRegistryImages() = %v, want %v", got, tt.want)
+						t.Fatalf("getModelSources() = %v, want %v", got, tt.want)
 					}
 					for i := range tt.want {
 						if got[i] != tt.want[i] {
-							t.Errorf("getRegistryImages()[%d] = %q, want %q", i, got[i], tt.want[i])
+							t.Errorf("getModelSources()[%d] = %q, want %q", i, got[i], tt.want[i])
 						}
 					}
 				})
