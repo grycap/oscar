@@ -132,6 +132,7 @@ func TestCheckAdditionalConfigModelServingImages(t *testing.T) {
 			service: types.Service{
 				Image: "evil.example/service:latest",
 				ModelServing: &types.ModelServing{Spec: &types.KserveInference{
+					Source:       "oci://evil.example/model:1",
 					RuntimeImage: "ghcr.io/grycap/runtime:latest",
 				}},
 			},
@@ -150,6 +151,7 @@ func TestCheckAdditionalConfigModelServingImages(t *testing.T) {
 			policy: `["ghcr.io/grycap"]`,
 			service: types.Service{
 				ModelServing: &types.ModelServing{Spec: &types.KserveLLMInference{
+					Source:       "oci://evil.example/model:1",
 					RuntimeImage: "ghcr.io/grycap/llm-runtime:latest",
 				}},
 			},
@@ -159,6 +161,7 @@ func TestCheckAdditionalConfigModelServingImages(t *testing.T) {
 			policy: `["ghcr.io/grycap"]`,
 			service: types.Service{
 				ModelServing: &types.ModelServing{Spec: &types.KserveLLMInference{
+					Source:       "oci://evil.example/model:1",
 					RuntimeImage: "evil.example/llm-runtime:latest",
 				}},
 			},
@@ -169,7 +172,18 @@ func TestCheckAdditionalConfigModelServingImages(t *testing.T) {
 			policy: `["ghcr.io/grycap"]`,
 			service: types.Service{
 				ModelServing: &types.ModelServing{Spec: &types.KserveInference{
+					Source:       "oci://evil.example/model:1",
 					RuntimeImage: "ghcr.io/grycap/BadImage",
+				}},
+			},
+			wantErr: true,
+		},
+		{
+			name:   "rejects non-OCI model source",
+			policy: `["ghcr.io/grycap"]`,
+			service: types.Service{
+				ModelServing: &types.ModelServing{Spec: &types.KserveLLMInference{
+					Source: "hf://org/model",
 				}},
 			},
 			wantErr: true,
