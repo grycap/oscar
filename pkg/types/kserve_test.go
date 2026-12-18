@@ -287,6 +287,75 @@ func TestKserveLLMInferenceEqual(t *testing.T) {
 	}
 }
 
+func TestKserveGetModelSources(t *testing.T) {
+	tests := []struct {
+		name         string
+		runtimeImage string
+		source       string
+		want         []string
+	}{
+		{
+			name:   "model source only",
+			source: "s3://bucket/model",
+			want:   []string{"s3://bucket/model"},
+		},
+		{
+			name:         "model source and runtime image",
+			runtimeImage: "ghcr.io/grycap/runtime:latest",
+			source:       "s3://bucket/model",
+			want:         []string{"s3://bucket/model", "ghcr.io/grycap/runtime:latest"},
+		},
+		{
+			name:   "OCI model source",
+			source: "oci://ghcr.io/grycap/model:1",
+			want:   []string{"oci://ghcr.io/grycap/model:1"},
+		},
+		{
+			name:         "runtime image and OCI source",
+			runtimeImage: "ghcr.io/grycap/runtime:latest",
+			source:       "oci://ghcr.io/grycap/model:1",
+			want: []string{
+				"oci://ghcr.io/grycap/model:1",
+				"ghcr.io/grycap/runtime:latest",
+			},
+		},
+	}
+
+	for _, modelType := range []struct {
+		name string
+		get  func(string, string) []string
+	}{
+		{
+			name: "inference",
+			get: func(runtimeImage, source string) []string {
+				return (KserveInference{RuntimeImage: runtimeImage, Source: source}).getModelSources()
+			},
+		},
+		{
+			name: "LLM inference",
+			get: func(runtimeImage, source string) []string {
+				return (KserveLLMInference{RuntimeImage: runtimeImage, Source: source}).getModelSources()
+			},
+		},
+	} {
+		t.Run(modelType.name, func(t *testing.T) {
+			for _, tt := range tests {
+				t.Run(tt.name, func(t *testing.T) {
+					got := modelType.get(tt.runtimeImage, tt.source)
+					if len(got) != len(tt.want) || (got == nil) != (tt.want == nil) {
+						t.Fatalf("getModelSources() = %v, want %v", got, tt.want)
+					}
+					for i := range tt.want {
+						if got[i] != tt.want[i] {
+							t.Errorf("getModelSources()[%d] = %q, want %q", i, got[i], tt.want[i])
+						}
+					}
+				})
+			}
+		})
+	}
+}
+
 func TestKserveEqualInferenceConfig(t *testing.T) {
 	inf1 := KserveInference{
 		ModelFormat: "onnx",

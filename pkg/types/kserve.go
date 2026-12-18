@@ -226,6 +226,15 @@ func (k KserveInference) getConteinerName() string {
 	return kserveISVCContainerName
 }
 
+func (k KserveInference) getModelSources() []string {
+	var images []string
+	images = append(images, k.Source)
+	if k.RuntimeImage != "" {
+		images = append(images, k.RuntimeImage)
+	}
+	return images
+}
+
 func (k KserveInference) getKueueResourceList(service *Service) (request corev1.ResourceList, minScale int32, err error) {
 	kserveResourcesRequests, err := createKserveResources(service)
 	if err != nil {
@@ -417,6 +426,15 @@ func (k KserveLLMInference) getClusterInternalURI(serviceName string, namespace 
 
 func (k KserveLLMInference) getConteinerName() string {
 	return kserveLLMISVCContainerName
+}
+
+func (k KserveLLMInference) getModelSources() []string {
+	var images []string
+	images = append(images, k.Source)
+	if k.RuntimeImage != "" {
+		images = append(images, k.RuntimeImage)
+	}
+	return images
 }
 
 func (k KserveLLMInference) getKueueResourceList(service *Service) (request corev1.ResourceList, minScale int32, err error) {

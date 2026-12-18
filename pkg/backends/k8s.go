@@ -434,16 +434,29 @@ func checkAdditionalConfig(configName string, configNamespace string, service ty
 		return nil
 	}
 
-	image, err := name.ParseReference(service.Image)
-	if err != nil {
-		return fmt.Errorf("invalid image reference %q: %w", service.Image, err)
+	imagesToCheck := []string{service.Image}
+	if service.IsModelServing() {
+		imagesToCheck = service.ModelServing.GetModelSources()
 	}
-	imageRepo := image.Context()
-	for _, allowedRepo := range repositories {
-		if imageRepo.RegistryStr() == allowedRepo.registry &&
-			(imageRepo.RepositoryStr() == allowedRepo.repository ||
-				strings.HasPrefix(imageRepo.RepositoryStr(), allowedRepo.repository+"/")) {
-			return nil
+
+	for _, imageToCheck := range imagesToCheck {
+		if strings.HasPrefix(imageToCheck, "oci://") {
+			imageToCheck = strings.TrimPrefix(imageToCheck, "oci://")
+		} else if strings.Contains(imageToCheck, "://") {
+			return fmt.Errorf("invalid image reference %q: %w", imageToCheck, fmt.Errorf("only OCI image references are supported for image repository policy"))
+		}
+
+		image, err := name.ParseReference(imageToCheck)
+		if err != nil {
+			return fmt.Errorf("invalid image reference %q: %w", imageToCheck, err)
+		}
+		imageRepo := image.Context()
+		for _, allowedRepo := range repositories {
+			if imageRepo.RegistryStr() == allowedRepo.registry &&
+				(imageRepo.RepositoryStr() == allowedRepo.repository ||
+					strings.HasPrefix(imageRepo.RepositoryStr(), allowedRepo.repository+"/")) {
+				return nil
+			}
 		}
 	}
 	return fmt.Errorf("image %s is not allowed for pull on the cluster. Check the additional configuration file on '%s'", service.Image, cfg.AdditionalConfigPath)
